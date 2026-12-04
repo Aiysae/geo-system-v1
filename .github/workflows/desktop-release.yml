@@ -19,6 +19,7 @@ jobs:
         working-directory: geo-strategy-system/desktop
     steps:
       - name: Fetch exact GEO source without touching unrelated gitlinks
+        working-directory: .
         shell: bash
         run: |
           set -euo pipefail
@@ -114,6 +115,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Fetch exact GEO source without touching unrelated gitlinks
+        working-directory: .
         shell: bash
         run: |
           set -euo pipefail

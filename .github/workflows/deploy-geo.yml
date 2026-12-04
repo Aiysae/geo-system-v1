@@ -29,6 +29,7 @@ jobs:
     timeout-minutes: 55
     steps:
       - name: Fetch exact GEO source without touching unrelated gitlinks
+        working-directory: .
         shell: bash
         run: |
           set -euo pipefail
