@@ -19,22 +19,38 @@ trap 'exit 143' TERM
 ACTIVE="$(node "$STAGE/deploy/ecs/activate-release.cjs" active "$ROOT")"
 [[ "$STAGE" != "$ACTIVE" ]] || { echo "Will not rebuild the current release" >&2; exit 1; }
 cd "$LEGACY"
-ENV_FILE=""
-for f in "${GEO_ENV_FILE:-}" "$LEGACY/.env.production" "$ROOT/.env.production" "$ROOT/../.env.production"; do
-  if [[ -n "$f" && -f "$f" ]]; then ENV_FILE="$(cd "$(dirname "$f")" && pwd -P)/$(basename "$f")"; break; fi
-done
-for f in "$LEGACY/.env" "$LEGACY/.env.local" "$LEGACY/.env.production.local" "$ACTIVE/.env" "$ACTIVE/.env.local" "$ACTIVE/.env.production.local" "$STAGE/.env" "$STAGE/.env.local" "$STAGE/.env.production.local" "$STAGE/.env.production"; do
-  if [[ -f "$f" && "$f" != "$ENV_FILE" ]]; then
-    echo "Multiple runtime dotenv files are not safe to carry through a switch. Select a single authoritative production environment on the host." >&2
-    exit 2
+if [[ "$MODE" == prepare ]]; then
+  # A host build/probe never loads any of the live layers. Report only which
+  # fixed basenames are present; an actual switch still enforces a single config.
+  for scope in legacy root parent active; do
+    case "$scope" in
+      legacy) env_dir="$LEGACY" ;;
+      root) env_dir="$ROOT" ;;
+      parent) env_dir="$ROOT/.." ;;
+      active) env_dir="$ACTIVE" ;;
+    esac
+    for name in .env .env.local .env.production .env.production.local; do
+      if [[ -f "$env_dir/$name" ]]; then printf 'Host dotenv present (not loaded): %s/%s\n' "$scope" "$name"; fi
+    done
+  done
+else
+  ENV_FILE=""
+  for f in "${GEO_ENV_FILE:-}" "$LEGACY/.env.production" "$ROOT/.env.production" "$ROOT/../.env.production"; do
+    if [[ -n "$f" && -f "$f" ]]; then ENV_FILE="$(cd "$(dirname "$f")" && pwd -P)/$(basename "$f")"; break; fi
+  done
+  for f in "$LEGACY/.env" "$LEGACY/.env.local" "$LEGACY/.env.production.local" "$ACTIVE/.env" "$ACTIVE/.env.local" "$ACTIVE/.env.production.local" "$STAGE/.env" "$STAGE/.env.local" "$STAGE/.env.production.local" "$STAGE/.env.production"; do
+    if [[ -f "$f" && ( -z "$ENV_FILE" || ! "$f" -ef "$ENV_FILE" ) ]]; then
+      echo "Multiple runtime dotenv files are not safe to carry through a switch. Select a single authoritative production environment on the host." >&2
+      exit 2
+    fi
+  done
+  if [[ -n "$ENV_FILE" ]]; then
+    set -a
+    # Host-managed trusted file, never synced from CI.
+    source "$ENV_FILE"
+    set +a
+    export GEO_ENV_FILE="$ENV_FILE"
   fi
-done
-if [[ -n "$ENV_FILE" ]]; then
-  set -a
-  # Host-managed trusted file, never synced from CI.
-  source "$ENV_FILE"
-  set +a
-  export GEO_ENV_FILE="$ENV_FILE"
 fi
 
 cd "$STAGE"
