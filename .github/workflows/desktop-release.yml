@@ -1,78 +1,129 @@
 name: Build Shitu GEO desktop clients
-
 on:
   workflow_dispatch:
   push:
-    branches:
-      - "commercial/mvp-billing"
-    tags:
-      - "desktop-v*"
-    paths:
-      - ".github/workflows/desktop-release.yml"
-      - "geo-strategy-system/desktop/**"
-
+    branches: ["commercial/mvp-billing", "codex/formal-release-*"]
+    tags: ["desktop-v*"]
+    paths: [".github/workflows/desktop-release.yml", "geo-strategy-system/desktop/**"]
 permissions:
-  contents: write
-
+  contents: read
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            command: npm run build:win -- --publish never
-            artifact: windows-x64
-          - os: macos-latest
-            command: npm run build:mac:universal -- --publish never
-            artifact: macos-universal
+        os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: geo-strategy-system/desktop
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: geo-strategy-system/desktop/package-lock.json
-
-      - name: Install desktop dependencies
-        run: npm ci
-
-      - name: Run desktop security tests
-        run: npm test
-
-      - name: Build installer
+      - run: npm ci
+      - run: npm test
+      - name: Match signed release tag to package version
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
         shell: bash
-        run: ${{ matrix.command }}
+        run: test "$GITHUB_REF_NAME" = "desktop-v$(node -p "require('./package.json').version")"
+      - name: Sign Windows installer
+        if: startsWith(github.ref, 'refs/tags/desktop-v') && runner.os == 'Windows'
+        shell: pwsh
         env:
-          CSC_IDENTITY_AUTO_DISCOVERY: "false"
-
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+          WIN_CSC_LINK: ${{ secrets.DESKTOP_WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.DESKTOP_WIN_CSC_KEY_PASSWORD }}
+          SHITU_DESKTOP_WINDOWS_SIGNER_SHA256: ${{ vars.DESKTOP_WIN_SIGNER_SHA256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!$env:WIN_CSC_LINK -or ($env:SHITU_DESKTOP_WINDOWS_SIGNER_SHA256 -notmatch '^[a-fA-F0-9]{64}$')) { throw 'Missing Windows signing configuration' }
+          npm run build:win -- --publish never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $files = @(Get-ChildItem dist/*.exe)
+          if ($files.Count -ne 1 -or !(Test-Path dist/consent.yml)) { throw 'Missing installer or update feed' }
+          $sig = Get-AuthenticodeSignature $files[0].FullName
+          if ($sig.Status -ne 'Valid') { throw 'Invalid Windows signature' }
+          $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($sig.SignerCertificate.RawData))
+          if ($hash -ne $env:SHITU_DESKTOP_WINDOWS_SIGNER_SHA256) { throw 'Unexpected Windows signer' }
+      - name: Sign and verify macOS installer
+        if: startsWith(github.ref, 'refs/tags/desktop-v') && runner.os == 'macOS'
+        shell: bash
+        env:
+          CSC_LINK: ${{ secrets.DESKTOP_MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.DESKTOP_MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.DESKTOP_APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.DESKTOP_APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ vars.DESKTOP_APPLE_TEAM_ID }}
+          SHITU_DESKTOP_APPLE_TEAM_ID: ${{ vars.DESKTOP_APPLE_TEAM_ID }}
+        run: |
+          set -eu -o pipefail
+          test -n "$CSC_LINK" && test -n "$APPLE_ID" && test -n "$APPLE_APP_SPECIFIC_PASSWORD" && test -n "$APPLE_TEAM_ID" || exit 1
+          npm run build:mac:universal -- --publish never
+          test -s dist/consent-mac.yml
+          # Auto-update uses ZIP only, so stapling DMG will not change a feed hash.
+          if grep -Ei '\.dmg' dist/consent-mac.yml; then echo "DMG cannot be an updater payload"; exit 1; fi
+          set -- dist/*.dmg; test "$#" -eq 1; test -f "$1"; dmg="$1"
+          result=$(mktemp)
+          xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --output-format json > "$result"
+          node -e "if (JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8')).status !== 'Accepted') process.exit(1)" "$result"
+          rm -f "$result"
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+          codesign --verify --strict "$dmg"
+          codesign -dv --verbose=4 "$dmg" 2>&1 | grep -Fx "TeamIdentifier=$APPLE_TEAM_ID"
+          app=$(find dist/mac-universal -maxdepth 1 -name '*.app' -type d | head -1); test -n "$app"
+          codesign --verify --deep --strict "$app"
+          codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx "TeamIdentifier=$APPLE_TEAM_ID"
+          spctl --assess --type execute "$app"
+          # Verify the distributable update archive contains the same signed, notarized app.
+          dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT
+          set -- dist/*.zip; test "$#" -eq 1; test -f "$1"; ditto -x -k "$1" "$dir"
+          app=$(find "$dir" -maxdepth 1 -name '*.app' -type d | head -1); test -n "$app"
+          codesign --verify --deep --strict "$app"
+          codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx "TeamIdentifier=$APPLE_TEAM_ID"
+          spctl --assess --type execute "$app"
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
         with:
-          name: shitu-geo-${{ matrix.artifact }}
+          name: shitu-geo-${{ runner.os }}
           path: |
             geo-strategy-system/desktop/dist/*.dmg
             geo-strategy-system/desktop/dist/*.zip
             geo-strategy-system/desktop/dist/*.exe
-            geo-strategy-system/desktop/dist/*.yml
+            geo-strategy-system/desktop/dist/consent*.yml
             geo-strategy-system/desktop/dist/*.blockmap
           if-no-files-found: error
 
-      - name: Attach installer to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/desktop-v')
-        uses: softprops/action-gh-release@v2
+  prepare-draft:
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          files: |
-            geo-strategy-system/desktop/dist/*.dmg
-            geo-strategy-system/desktop/dist/*.zip
-            geo-strategy-system/desktop/dist/*.exe
-            geo-strategy-system/desktop/dist/*.yml
-            geo-strategy-system/desktop/dist/*.blockmap
-          generate_release_notes: true
+          node-version: 24
+          cache: npm
+          cache-dependency-path: geo-strategy-system/desktop/package-lock.json
+      - name: Install release verifier dependencies
+        working-directory: geo-strategy-system/desktop
+        run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shitu-geo-*
+          path: release-files
+          merge-multiple: true
+      - name: Prepare one draft only after BOTH signed builds succeeded
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test -s release-files/consent.yml
+          test -s release-files/consent-mac.yml
+          node geo-strategy-system/desktop/tools/check-stable-assets.cjs release-files "${GITHUB_REF_NAME#desktop-v}"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --latest=false --title "$GITHUB_REF_NAME" --generate-notes release-files/*

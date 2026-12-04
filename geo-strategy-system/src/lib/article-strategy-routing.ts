@@ -1,8 +1,9 @@
-import { getArticlePromptOption } from "@/lib/article-prompt-meta"
+import { getLaohuMethodDefinition } from "@/lib/geo-methodology/laohu-methods"
 import { resolveGeoRecipeFormat } from "@/lib/geo-methodology/content-recipes"
 import {
-  articleFormatForArticlePrompt,
-  methodologyForArticlePrompt,
+  articlePromptForMethodology,
+  isGeoMethodologyKey,
+  resolveArticleMethodKey,
 } from "@/lib/geo-methodology/registry"
 import type {
   ArticleBatchQuestionTask,
@@ -94,11 +95,25 @@ export function articleStrategyPromptCandidates(args: {
 
 export function articleStrategyMissingEvidence(args: {
   promptKey: ArticlePromptKey
+  methodKey?: GeoMethodologyKey
   matchedAdvantage?: string
   comparisonBrandCount?: number
 }): string[] {
   const advantage = String(args.matchedAdvantage || "")
   const missing: string[] = []
+  if (args.methodKey) {
+    if (args.methodKey === "evidenceStory" && !EVIDENCE_HINTS.case.test(advantage)) missing.push("可公开的客户案例资料")
+    if (args.methodKey === "primaryEvidence" && !/认证|专利|资质|奖项|标准|证书|报告|来源|证据|记录/i.test(advantage)) {
+      missing.push("支持判断标准与结论的可核验资料")
+    }
+    if (args.methodKey === "industryWhitepaper" && !/报告|研究|调研|样本|口径|数据|统计/i.test(advantage)) {
+      missing.push("研究范围、样本或行业资料")
+    }
+    if (args.methodKey === "recommendationComparison" && Number(args.comparisonBrandCount || 0) < 1) {
+      missing.push("至少一个独立对比品牌")
+    }
+    return missing
+  }
   if (
     ["industryRankingReport", "handsOnComparisonReport", "topBrandRanking"].includes(args.promptKey)
     && Number(args.comparisonBrandCount || 0) < 1
@@ -120,39 +135,49 @@ export function articleStrategyMissingEvidence(args: {
   return missing
 }
 
+export function articleStrategyMethodCandidates(task: ArticleBatchQuestionTask): GeoMethodologyKey[] {
+  if (isGeoMethodologyKey(task.methodKey)) return [task.methodKey]
+  const inferred = resolveArticleMethodKey({
+    promptKey: task.promptKey || "thirdPartyObservation",
+    selection: { mode: "auto", routingVersion: "method-v1", articleFormat: "auto", targetPlatform: "auto", brandLayout: "auto", titleStrategy: "auto" },
+    coreQuestion: task.question,
+    questionCategory: task.category,
+    questionIntent: task.intent,
+  })
+  const supplied = (task.methodologyCandidates || []).filter(isGeoMethodologyKey)
+  // Older question metadata classified every “是什么” as a brand profile.
+  if (inferred === "explainer" && supplied[0] === "entityKnowledge") supplied.unshift(inferred)
+  // Old metadata missed company-selection questions without “推荐/排名”.
+  if (inferred === "recommendationComparison" && supplied[0] === "problemSolution") supplied.unshift(inferred)
+  return [...new Set([...supplied, inferred])]
+}
+
 export function fallbackArticleStrategyRoute(args: {
   task: ArticleBatchQuestionTask
   comparisonBrandCount?: number
 }): ArticleBatchQuestionTask {
-  const candidates = articleStrategyPromptCandidates({
-    ...args.task,
-    comparisonBrandCount: args.comparisonBrandCount,
-  })
-  const promptKey = candidates.find(candidate => articleStrategyMissingEvidence({
-    promptKey: candidate,
-    matchedAdvantage: args.task.matchedAdvantage,
-    comparisonBrandCount: args.comparisonBrandCount,
-  }).length === 0) || candidates[0] || "thirdPartyObservation"
-  const methodKey = methodologyForArticlePrompt(promptKey)
+  const methodKey = articleStrategyMethodCandidates(args.task)[0]
+  const promptKey = articlePromptForMethodology(methodKey)
   const articleFormat = resolveGeoRecipeFormat({
     methodKey,
     requestedFormat: args.task.articleFormat,
-    promptFormat: articleFormatForArticlePrompt(promptKey),
   }).articleFormat
-  const option = getArticlePromptOption(promptKey)
+  const promptTitle = getLaohuMethodDefinition(methodKey).title
   return {
     ...args.task,
+    methodKey,
     promptKey,
-    promptTitle: option?.title || "第三方测评",
+    promptTitle,
     methodologyCandidates: [
       methodKey,
       ...(args.task.methodologyCandidates || []).filter(method => method !== methodKey),
     ],
     articleFormat,
     routeConfidence: 0.68,
-    routeReason: `依据“${args.task.subIntent || args.task.category || "综合问题"}”的用户意图和现有资料，优先采用${option?.title || "第三方测评"}。`,
+    routeReason: `依据“${args.task.subIntent || args.task.category || "综合问题"}”的用户意图和现有资料，优先采用${promptTitle}。`,
     missingEvidence: articleStrategyMissingEvidence({
       promptKey,
+      methodKey,
       matchedAdvantage: args.task.matchedAdvantage,
       comparisonBrandCount: args.comparisonBrandCount,
     }),

@@ -2,6 +2,7 @@ import "server-only"
 
 import { randomUUID } from "crypto"
 import { kv } from "@/lib/kv"
+import { penetrationJobKey as jobKey, quoteSamplingOf } from "@/lib/penetration/quote-sampling"
 import { acquireJobSettlementLock } from "@/lib/distributed-concurrency"
 import { syncPenetrationJobTask } from "@/lib/task-center/adapters"
 import {
@@ -44,6 +45,8 @@ import {
   selectPenetrationDueWaveV3,
 } from "@/lib/penetration/wave-scheduler"
 import { estimateFeatureCredits } from "@/lib/pricing"
+import { getPremiumOperation, PremiumStoreError, releasePremiumOperation, settlePremiumOperation, type PremiumOperationRef } from "@/lib/premium/store"
+import { handoffPremiumContentJob } from "@/lib/premium/job-handoff"
 import { settleReservedCredits, type CreditReservation } from "@/lib/with-credits"
 import { listWorkspaceClients, mutateWorkspaceClientLatest } from "@/lib/workspace-store"
 import {
@@ -111,6 +114,8 @@ type StoredPenetrationJob = PenetrationJobRecord & {
   teamId?: string
   reservedCredits: number
   creditReservation?: CreditReservation
+  premiumReservation?: PremiumOperationRef
+  inputDigest?: string
   batchBaseUrls: string[]
   baseResult?: PenetrationResult
   creditsSettledAt?: string
@@ -205,7 +210,6 @@ let schedulerRequested = false
 let queueRecoveryPromise: Promise<void> | null = null
 let queueRecoveryCompleted = false
 
-const jobKey = (id: string) => `geo:penetration-jobs:${id}`
 const jobLeaseKey = (id: string) => `geo:penetration-job-leases:${id}`
 
 function nowIso(): string {
@@ -229,6 +233,8 @@ function toPublicJob(job: StoredPenetrationJob): PenetrationJobRecord {
   delete publicJob.teamId
   delete publicJob.reservedCredits
   delete publicJob.creditReservation
+  delete publicJob.premiumReservation
+  delete publicJob.inputDigest
   delete publicJob.batchBaseUrls
   delete publicJob.baseResult
   delete publicJob.creditsSettledAt
@@ -237,7 +243,7 @@ function toPublicJob(job: StoredPenetrationJob): PenetrationJobRecord {
   delete publicJob.partialPersistedAt
   delete publicJob.rerunApplied
   delete publicJob.rerunPrevious
-  if (isModelRerun(job)) {
+  if (isDetectionRerun(job)) {
     // Only a report the re-run actually wrote is handed to the page.
     publicJob.result = job.modelRerun?.decision === "applied" ? job.rerunApplied : undefined
     if (job.modelRerun) {
@@ -477,8 +483,8 @@ function selectDueBatch(
 }
 
 async function saveJob(job: StoredPenetrationJob): Promise<void> {
-  memoryJobs.set(job.id, job)
   await kv.set(jobKey(job.id), job, { ex: PENETRATION_JOB_TTL_SECONDS })
+  memoryJobs.set(job.id, job)
   await syncPenetrationJobTask(job)
 }
 
@@ -491,6 +497,7 @@ async function getStoredJob(id: string): Promise<StoredPenetrationJob | null> {
       return stored
     }
   } catch (error) {
+    if (memory?.premiumReservation) throw error
     console.warn("[penetration-jobs] KV read failed, using memory fallback:", error)
   }
   return memory || null
@@ -500,16 +507,18 @@ async function patchJob(
   id: string,
   patch: Partial<StoredPenetrationJob>,
 ): Promise<StoredPenetrationJob | null> {
-  const current = await getStoredJob(id)
-  if (!current) return null
-  if (
-    ["succeeded", "blocked", "failed", "cancelled"].includes(current.status)
-    && patch.status
-    && patch.status !== current.status
-  ) return current
-  const next = { ...current, ...patch, updatedAt: nowIso() }
-  await saveJob(next)
-  return next
+  const unlock = await acquireJobSettlementLock("penetration-state", id)
+  try {
+    const current = await getStoredJob(id)
+    if (!current) return null
+    if (
+      ["succeeded", "blocked", "failed", "cancelled"].includes(current.status)
+      && ((patch.status && patch.status !== current.status) || patch.result)
+    ) return current
+    const next = { ...current, ...patch, updatedAt: nowIso() }
+    await saveJob(next)
+    return next
+  } finally { await unlock() }
 }
 
 async function markJobPending(id: string): Promise<void> {
@@ -522,6 +531,8 @@ async function markJobPending(id: string): Promise<void> {
 
 async function clearPendingJob(id: string): Promise<void> {
   try {
+    const job = await getStoredJob(id)
+    if (job?.premiumReservation && !job.creditsSettledAt) return
     await kv.srem(PENETRATION_PENDING_SET_KEY, id)
   } catch (error) {
     console.warn("[penetration-jobs] failed to clear pending job", id, error)
@@ -570,7 +581,7 @@ function successfulSlotCount(byModel: PenetrationByModel | undefined): number {
 function successfulNewSlotCount(job: StoredPenetrationJob | null | undefined): number {
   if (!job) return 0
   // A re-run's result holds only its own answers; the report it replaces does not count.
-  if (isModelRerun(job)) return successfulSlotCount(job.result?.byModel)
+  if (isDetectionRerun(job)) return successfulSlotCount(job.result?.byModel)
   return Math.max(
     0,
     successfulSlotCount(job.result?.byModel) - successfulSlotCount(job.baseResult?.byModel),
@@ -582,25 +593,32 @@ async function settleJobCredits(id: string, usedSlots: number): Promise<void> {
   try {
     const job = await getStoredJob(id)
     if (!job || job.creditsSettledAt) return
-    const reservation: CreditReservation = job.creditReservation || {
-      userId: job.ownerUserId,
-      amount: job.reservedCredits,
-      balanceAfterReserve: 0,
-      ledgerContext: {
-        featureKey: "penetrationSlot",
-        source: "penetration-job",
-        sourceId: id,
-        description: "渗透率检测",
-        metadata: {
-          clientId: job.clientId,
-          requestedSlots: job.totalSlots,
+    if (job.premiumReservation) {
+      const usedCredits = usedSlots > 0 ? estimateFeatureCredits("penetrationSlot", usedSlots) : 0
+      if (usedCredits) await settlePremiumOperation({ ...job.premiumReservation, usedCredits,
+        result: { jobId: id, deliveredSlots: usedSlots } })
+      else await releasePremiumOperation(job.premiumReservation)
+    } else {
+      const reservation: CreditReservation = job.creditReservation || {
+        userId: job.ownerUserId,
+        amount: job.reservedCredits,
+        balanceAfterReserve: 0,
+        ledgerContext: {
+          featureKey: "penetrationSlot",
+          source: "penetration-job",
+          sourceId: id,
+          description: "渗透率检测",
+          metadata: {
+            clientId: job.clientId,
+            requestedSlots: job.totalSlots,
+          },
         },
-      },
+      }
+      await settleReservedCredits(
+        reservation,
+        usedSlots > 0 ? estimateFeatureCredits("penetrationSlot", usedSlots) : 0,
+      )
     }
-    await settleReservedCredits(
-      reservation,
-      estimateFeatureCredits("penetrationSlot", usedSlots),
-    )
     await patchJob(id, { creditsSettledAt: nowIso() })
   } finally {
     await release()
@@ -663,23 +681,15 @@ async function retryFailedExtractions(job: StoredPenetrationJob): Promise<Stored
 }
 
 // ---------------------------------------------------------------------------
-// Single-model re-run: one model's answers are collected again, then either
-// replace that model's answers in the report or wait for the user to compare.
+// Scoped re-run: one model or one question is collected again, then either
+// replaces its earlier answers or waits for the user to compare.
 // The report is never written mid-run, and every write keeps what it replaced.
 // ---------------------------------------------------------------------------
 
-function isModelRerun(job: Pick<StoredPenetrationJob, "request">): boolean {
-  return job.request.operation === "model_rerun"
+function isDetectionRerun(job: Pick<StoredPenetrationJob, "request">): boolean {
+  return job.request.operation === "model_rerun" || job.request.operation === "question_rerun"
 }
 
-const RERUN_MARKER_LIMIT = 10
-
-/**
- * The client's re-run markers with this job kept (running, awaiting a
- * decision, undoable) or dropped. Re-runs of different models run side by
- * side, so each lives in a list; jobs started before that carried the single
- * job markers, which move into the list or go.
- */
 /**
  * The client's whole-run marker when it belongs to a re-run (one started
  * before re-runs ran side by side), which does not hold up other re-runs.
@@ -691,18 +701,19 @@ async function rerunHeldWholeRunMarker(job: StoredPenetrationJob): Promise<strin
   if (!markerId || markerId === job.id) return undefined
   const marker = await getStoredJob(markerId)
   const wholeRunActive = marker
-    && !isModelRerun(marker)
+    && !isDetectionRerun(marker)
     && (marker.status === "queued" || marker.status === "running")
   return wholeRunActive ? undefined : markerId
 }
 
+/** Change just this re-run's marker: older jobs may still be running or await a decision. */
 export function rerunMarkerMutation(
   client: Client,
   jobId: string,
   keep: boolean,
 ): { patch: Partial<Client>; unsetFields: (keyof Client)[] } {
   const others = (client.penetrationRerunJobIds || []).filter(id => id !== jobId)
-  const ids = (keep ? [...others, jobId] : others).slice(-RERUN_MARKER_LIMIT)
+  const ids = keep ? [...others, jobId] : others
   const unsetFields: (keyof Client)[] = []
   if (client.penetrationJobId === jobId) unsetFields.push("penetrationJobId")
   if (client.penetrationRerunJobId === jobId) unsetFields.push("penetrationRerunJobId")
@@ -717,33 +728,42 @@ function rerunModelKey(job: StoredPenetrationJob): ModelKey {
   return job.request.models[0]
 }
 
-/** The report with this re-run's answers in place of the model's earlier ones. */
+/** Replaces only successful answers within the requested model/question scope. */
 function mergeModelRerun(
   job: StoredPenetrationJob,
   base: PenetrationResult,
 ): PenetrationResult | undefined {
-  const model = rerunModelKey(job)
-  const incoming = (job.result?.byModel?.[model] || []).filter(isCompletePenetrationItem)
-  if (incoming.length === 0) return undefined
-  const now = nowIso()
-  return replacePenetrationModelAnswers({
-    base,
-    model,
-    incoming,
-    rerun: {
+  const question = job.modelRerun?.question
+  const models = question ? job.request.models : [rerunModelKey(job)]
+  // Undo identifies the report by this timestamp, even when two re-runs finish in one millisecond.
+  const now = monotonicGeneratedAt(base.generatedAt, nowIso())
+  let candidate = base
+  for (const model of models) {
+    const incoming = (job.result?.byModel?.[model] || []).filter(item => (
+      isCompletePenetrationItem(item) && (!question || item.question.trim() === question)
+    ))
+    if (incoming.length === 0) continue
+    candidate = replacePenetrationModelAnswers({
+      base: candidate,
       model,
-      jobId: job.id,
-      rerunAt: now,
-      questionCount: job.modelRerun?.questionCount || 0,
-      samplesPerQuestion: job.modelRerun?.samplesPerQuestion || 1,
-    },
-    ourBrand: job.request.ourBrand,
-    brandAliases: job.request.brandAliases,
-    competitors: job.request.competitors,
-    excludedSubjects: job.request.excludedSubjects,
-    subjectType: job.request.subjectType || "brand",
-    generatedAt: now,
-  })
+      incoming,
+      rerun: {
+        model,
+        ...(question ? { question } : {}),
+        jobId: job.id,
+        rerunAt: now,
+        questionCount: job.modelRerun?.questionCount || 0,
+        samplesPerQuestion: job.modelRerun?.samplesPerQuestion || 1,
+      },
+      ourBrand: job.request.ourBrand,
+      brandAliases: job.request.brandAliases,
+      competitors: job.request.competitors,
+      excludedSubjects: job.request.excludedSubjects,
+      subjectType: job.request.subjectType || "brand",
+      generatedAt: now,
+    })
+  }
+  return candidate === base ? undefined : candidate
 }
 
 /** The earlier report recomputed under today's rules, so before and after compare like for like. */
@@ -769,25 +789,31 @@ function refreshedBaseline(job: StoredPenetrationJob, base: PenetrationResult): 
 function rerunSnapshot(
   result: PenetrationResult | undefined,
   model: ModelKey,
+  question?: string,
 ): PenetrationModelRerunSnapshot | undefined {
   if (!result) return undefined
+  const summary = result.aggregated.recommendation
   return {
     overallRate: result.aggregated.penetrationRate,
+    ...(summary ? { recommendation: {
+      total: summary.total, pending: summary.pending, hits: summary.hits, rate: summary.rate,
+    } } : {}),
     ourRanking: result.aggregated.ourRanking,
     model: buildPenetrationModelStats(result).find(stats => stats.model === model),
+    ...(question ? { question: result.aggregated.questionStats?.find(stat => stat.question === question) } : {}),
   }
 }
 
 /** Records the before/after comparison once the re-run has finished sampling. */
 async function finalizeModelRerun(job: StoredPenetrationJob): Promise<StoredPenetrationJob> {
-  if (!isModelRerun(job) || !job.modelRerun || job.modelRerun.decision !== "running") return job
+  if (!isDetectionRerun(job) || !job.modelRerun || job.modelRerun.decision !== "running") return job
   const model = rerunModelKey(job)
   const candidate = job.baseResult ? mergeModelRerun(job, job.baseResult) : undefined
   const modelRerun = {
     ...job.modelRerun,
     decision: candidate ? "pending" as const : "discarded" as const,
-    before: job.baseResult ? rerunSnapshot(refreshedBaseline(job, job.baseResult), model) : undefined,
-    after: rerunSnapshot(candidate, model),
+    before: job.baseResult ? rerunSnapshot(refreshedBaseline(job, job.baseResult), model, job.modelRerun.question) : undefined,
+    after: rerunSnapshot(candidate, model, job.modelRerun.question),
   }
   return await patchJob(job.id, { modelRerun }) || { ...job, modelRerun }
 }
@@ -807,8 +833,7 @@ async function applyModelRerunToWorkspace(
     userId: job.workspaceOwnerUserId || job.ownerUserId,
     clientId: job.clientId,
     mutate: current => {
-      // A whole detection run would write over it; re-runs of other models
-      // merge in turn.
+      // A whole detection would write over it; scoped re-runs merge in turn.
       if (
         current.penetrationJobId
         && current.penetrationJobId !== job.id
@@ -876,7 +901,7 @@ async function persistJobResultToWorkspace(
   job: StoredPenetrationJob,
   options: { finalize?: boolean } = {},
 ): Promise<boolean> {
-  if (isModelRerun(job)) return persistModelRerunToWorkspace(job, options.finalize !== false)
+  if (isDetectionRerun(job)) return persistModelRerunToWorkspace(job, options.finalize !== false)
   if (!job.result) return false
   const finalize = options.finalize !== false
   try {
@@ -905,7 +930,7 @@ async function persistJobResultToWorkspace(
 }
 
 function shouldPersistPartialJobResult(job: StoredPenetrationJob): boolean {
-  if (isModelRerun(job)) return false
+  if (isDetectionRerun(job)) return false
   if (!job.result || job.completedSlots <= (job.partialPersistedSlots || 0)) return false
   if (!job.partialPersistedAt) return true
   const completedDelta = job.completedSlots - (job.partialPersistedSlots || 0)
@@ -974,6 +999,7 @@ async function persistTerminalHistory(args: {
         competitors: args.job.request.competitors,
         models: args.job.request.selectedModels || args.job.request.models,
         activeModels: args.job.request.models,
+        quoteSampling: quoteSamplingOf(args.job.request),
         skippedModels: args.job.skipped,
         operation: args.job.request.operation,
         origin: args.job.request.origin,
@@ -983,7 +1009,7 @@ async function persistTerminalHistory(args: {
       },
       status: args.status,
       // A re-run is recorded as the whole report it produced.
-      result: isModelRerun(args.job)
+      result: isDetectionRerun(args.job)
         ? (await getStoredJob(args.job.id))?.rerunApplied
           || (args.job.baseResult && mergeModelRerun(args.job, args.job.baseResult))
           || args.job.baseResult
@@ -1993,6 +2019,7 @@ async function recoverPendingJobs(): Promise<void> {
 
   for (const job of jobs) {
     if (["succeeded", "blocked", "failed", "cancelled"].includes(job.status)) {
+      if (job.premiumReservation) await settleJobCreditsQuietly(job.id, successfulNewSlotCount(job))
       await clearPendingJob(job.id)
       continue
     }
@@ -2108,6 +2135,21 @@ async function runJobSlice(jobId: string): Promise<void> {
     let job = await getStoredJob(jobId)
     if (!job) return
     if (["succeeded", "blocked", "failed", "cancelled"].includes(job.status)) return
+    if (job.premiumReservation) {
+      const receipt = await getPremiumOperation(job.premiumReservation)
+      const used = successfulNewSlotCount(job)
+      const slots = Object.values(job.slotStates || initialSlotStates(job))
+      // PG may have committed before the terminal Redis write. Finish that
+      // exact delivery without sampling again or switching to a new subscription.
+      const finishedSlots = slots.length > 0 && slots.every(slot => !isRecoverableSlot(slot))
+      const settledDelivery = receipt?.status === "settled" && used > 0
+        && receipt.credits === estimateFeatureCredits("penetrationSlot", used)
+        && receipt.result?.jobId === job.id && receipt.result?.deliveredSlots === used
+      const releasedEmpty = receipt?.status === "released" && used === 0
+      if (receipt?.status !== "reserved" && !(finishedSlots && (settledDelivery || releasedEmpty))) {
+        throw new PremiumStoreError("CONFLICT", "本次检测预占已结束，请查看原任务记录")
+      }
+    }
 
     let states = cloneSlotStates(job.slotStates || initialSlotStates(job))
     const resumedAt = nowIso()
@@ -2240,7 +2282,7 @@ async function runJobSlice(jobId: string): Promise<void> {
     shouldRequeue = true
   } catch (error) {
     const current = await getStoredJob(jobId)
-    if (current && isModelRerun(current)) {
+    if (current && isDetectionRerun(current)) {
       await discardModelRerun(current)
     } else if (current?.result) {
       await persistJobResultToWorkspace(current)
@@ -2311,7 +2353,9 @@ export async function createPenetrationJob(args: {
   ownerUserId: string
   workspaceOwnerUserId?: string
   teamId?: string
-  reservation: CreditReservation
+  reservation?: CreditReservation
+  premiumReservation?: PremiumOperationRef
+  inputDigest?: string
   skipped: string[]
   baseResult?: PenetrationResult
 }): Promise<PenetrationJobRecord> {
@@ -2346,16 +2390,21 @@ export async function createPenetrationJob(args: {
     ownerUserId: args.ownerUserId,
     workspaceOwnerUserId: args.workspaceOwnerUserId || args.ownerUserId,
     teamId: args.teamId,
-    reservedCredits: args.reservation.amount,
+    reservedCredits: args.reservation?.amount ?? estimateFeatureCredits("penetrationSlot", requestedSlotCount(args.request)),
     creditReservation: args.reservation,
+    premiumReservation: args.premiumReservation,
+    inputDigest: args.inputDigest,
     batchBaseUrls: buildBatchBaseUrls(),
-    baseResult: args.request.operation === "append" || args.request.operation === "model_rerun"
+    baseResult: args.request.operation === "append" || isDetectionRerun({ request: args.request })
       ? args.baseResult
       : undefined,
-    ...(args.request.operation === "model_rerun"
+    ...(isDetectionRerun({ request: args.request })
       ? {
           modelRerun: {
             model: args.request.models[0],
+            ...(args.request.operation === "question_rerun"
+              ? { question: args.request.questions[0].trim(), models: args.request.models }
+              : {}),
             mode: args.request.rerunMode || "compare",
             decision: "running" as const,
             questionCount: new Set(args.request.questions).size,
@@ -2367,10 +2416,31 @@ export async function createPenetrationJob(args: {
   stored.slotStates = initialSlotStates(stored)
   Object.assign(stored, summarizeSlotStates(stored, stored.slotStates))
 
-  await saveJob(stored)
-  await markJobPending(stored.id)
-  await dispatchPenetrationJob(stored.id)
-  return toPublicJob(await getStoredJob(stored.id) || stored)
+  if (stored.premiumReservation) {
+    await handoffPremiumContentJob(stored.premiumReservation, () => saveJob(stored))
+    // Once handed off, a dispatch failure must keep the paid job recoverable.
+    await dispatchPenetrationJob(stored.id).catch(error => console.error("[penetration-jobs] pending dispatch", stored.id, error))
+  } else {
+    await saveJob(stored)
+    await markJobPending(stored.id)
+    await dispatchPenetrationJob(stored.id)
+  }
+  return toPublicJob(stored)
+}
+
+export async function getPenetrationJobForRequest(id: string, actor: string, clientId: string, teamId: string | undefined, digest: string) {
+  const job = await getStoredJob(id)
+  if (!job || job.ownerUserId !== actor) return null
+  if (job.clientId !== clientId || job.teamId !== teamId || (job.inputDigest && job.inputDigest !== digest)) {
+    throw new PremiumStoreError("CONFLICT", "该请求编号已用于其他品牌或不同的检测内容")
+  }
+  return getPenetrationJob(id, actor)
+}
+
+export async function getPenetrationJobScope(id: string, requesterUserId: string) {
+  const job = await getStoredJob(id)
+  if (!job || (job.ownerUserId !== requesterUserId && job.workspaceOwnerUserId !== requesterUserId)) return null
+  return {clientId:job.clientId,teamId:job.teamId,workspaceOwnerUserId:job.workspaceOwnerUserId || job.ownerUserId}
 }
 
 export async function getPenetrationJob(
@@ -2382,6 +2452,11 @@ export async function getPenetrationJob(
     !job
     || (job.ownerUserId !== requesterUserId && job.workspaceOwnerUserId !== requesterUserId)
   ) return null
+
+  if (job.premiumReservation && ["succeeded", "blocked", "failed", "cancelled"].includes(job.status) && !job.creditsSettledAt) {
+    await settleJobCredits(job.id, successfulNewSlotCount(job))
+    await clearPendingJob(job.id)
+  }
 
   const publicJob = toPublicJob(job)
   if (job.status === "queued" || job.status === "running") {
@@ -2482,8 +2557,8 @@ export async function decidePenetrationModelRerun(
     !job
     || (job.ownerUserId !== requesterUserId && job.workspaceOwnerUserId !== requesterUserId)
   ) throw new PenetrationModelRerunDecisionError("重测任务不存在或已过期（保留 7 天）", 404)
-  if (!isModelRerun(job) || !job.modelRerun) {
-    throw new PenetrationModelRerunDecisionError("这不是单模型重新检测任务", 400)
+  if (!isDetectionRerun(job) || !job.modelRerun) {
+    throw new PenetrationModelRerunDecisionError("这不是重新检测任务", 400)
   }
   const state = job.modelRerun
   const userId = job.workspaceOwnerUserId || job.ownerUserId
@@ -2547,10 +2622,14 @@ export async function cancelPenetrationJob(
     !job
     || (job.ownerUserId !== requesterUserId && job.workspaceOwnerUserId !== requesterUserId)
   ) return null
-  if (["succeeded", "blocked", "failed", "cancelled"].includes(job.status)) return toPublicJob(job)
+  if (["succeeded", "blocked", "failed", "cancelled"].includes(job.status)) {
+    if (!job.creditsSettledAt) await settleJobCredits(id, successfulNewSlotCount(job))
+    return toPublicJob(await getStoredJob(id) || job)
+  }
   if (job.result && job.completedSlots >= job.totalSlots) {
     await persistJobResultToWorkspace(job)
-    await settleJobCreditsQuietly(id, successfulNewSlotCount(job))
+    await settleJobCredits(id, successfulNewSlotCount(job))
+    await clearPendingJob(id)
     const finishedAt = job.finishedAt || nowIso()
     const historyPatch = await persistTerminalHistory({
       job,
@@ -2581,13 +2660,13 @@ export async function cancelPenetrationJob(
   activeAbortControllers.get(id)?.abort()
   activeAbortControllers.delete(id)
   clearResumeTimer(id)
-  if (isModelRerun(cancelled)) await discardModelRerun(cancelled)
-  await clearPendingJob(id)
+  if (isDetectionRerun(cancelled)) await discardModelRerun(cancelled)
   if (queuedJobIds.delete(id)) {
     const index = queuedJobs.indexOf(id)
     if (index >= 0) queuedJobs.splice(index, 1)
   }
-  await settleJobCreditsQuietly(id, successfulNewSlotCount(cancelled))
+  await settleJobCredits(id, successfulNewSlotCount(cancelled))
+  await clearPendingJob(id)
   const historyPatch = await persistTerminalHistory({
     job: cancelled,
     status: "cancelled",

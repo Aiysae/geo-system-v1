@@ -10,7 +10,7 @@ import {
 } from "@/lib/penetration/share-store"
 
 // Share links for a client's detection results. Viewing them is public; making,
-// listing and turning them off takes the right to run detection.
+// listing and turning them off is reserved for internal detection operators.
 
 function failure(error: unknown, fallback: string) {
   const status = error instanceof PenetrationShareError
@@ -24,13 +24,17 @@ function failure(error: unknown, fallback: string) {
 async function access(userId: string, clientId: unknown, teamId: unknown) {
   const id = String(clientId || "").trim()
   if (!id) throw new PenetrationShareError("客户标识缺失，请刷新页面后重试")
-  return requireOperationAccess({
+  const context = await requireOperationAccess({
     userId,
     clientId: id,
     module: "penetration",
     action: "execute",
     teamId: String(teamId || "").trim() || undefined,
   })
+  if (context.mode === "client") {
+    throw new PenetrationShareError("检测报告分享链接由内部成员管理", 403)
+  }
+  return context
 }
 
 export async function GET(req: NextRequest) {

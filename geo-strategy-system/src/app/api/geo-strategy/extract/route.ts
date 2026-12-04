@@ -1,3 +1,4 @@
+import { handlePremiumContentRequest } from "@/lib/premium/content-request"
 import { NextRequest, NextResponse } from "next/server"
 import { buildAiChatUrl, getAiProviderRuntimeSetting } from "@/lib/ai-settings"
 import { hasAiCredentialCandidate } from "@/lib/ai-credential-router"
@@ -203,12 +204,20 @@ async function handler(req: NextRequest) {
     }
     const files = Array.isArray(body.files) ? body.files : []
     const projectInfo = body.projectInfo || {}
-    const aiConfig = await getAiProviderRuntimeSetting("keywordStrategy")
-    const hasMediaInput = files.some(file =>
+    const premium = await handlePremiumContentRequest(req, body, "keywordExtract")
+    if (premium) return premium
+
+    const mediaFiles = files.filter(file =>
       file.fileType === "image"
       || file.fileType === "pdf"
       || file.content?.startsWith?.("data:image/")
       || file.content?.startsWith?.("data:application/pdf"))
+    const hasMediaInput = mediaFiles.length > 0
+    const vendor = hasMediaInput ? "qwen" : process.env.GEO_EXTRACT_PROVIDER?.trim() || "qwen"
+    if (vendor !== "qwen" && vendor !== "deepseek") throw new Error("资料提炼模型供应商配置无效。")
+    const aiConfig = await getAiProviderRuntimeSetting(vendor === "deepseek" ? "deepseek" : "keywordStrategy")
+    const model = hasMediaInput ? GEO_EXTRACT_VISION_MODEL
+      : process.env.GEO_EXTRACT_MODEL?.trim() || (vendor === "deepseek" ? "deepseek-flash" : aiConfig.model)
     // The strategy model (qwen-plus) cannot read images, and no account is
     // ever verified for a "vision" capability, so images go to Qwen's own
     // vision model on any account that lists it.
@@ -218,16 +227,21 @@ async function handler(req: NextRequest) {
       model: GEO_EXTRACT_VISION_MODEL,
       requiredCapabilities: ["chat"],
     })
+    if (hasMediaInput && !visionReady) {
+      return NextResponse.json({
+        error: "图片或扫描 PDF 需要视觉识别服务，请联系管理员配置后重新导入。",
+      }, { status: 400 })
+    }
     const hasPoolCredential = visionReady || await hasAiCredentialCandidate({
-      vendor: "qwen",
+      vendor,
       module: "keywordStrategy",
-      model: aiConfig.model,
+      model,
       requiredCapabilities: ["json"],
     })
     const url = buildAiChatUrl(aiConfig)
 
     if (!aiConfig.apiKey && !hasPoolCredential) {
-      return NextResponse.json({ error: "后台未配置关键词策略模型 API Key，请联系管理员在后台管理页配置" }, { status: 400 })
+      return NextResponse.json({ error: `后台未配置${vendor === "deepseek" ? "DeepSeek" : "关键词策略"}模型 API Key，请联系管理员在后台管理页配置` }, { status: 400 })
     }
 
     const creditGuard = await authAndReserveCreditsForRequest(req, CREDIT_COST, {
@@ -240,46 +254,34 @@ async function handler(req: NextRequest) {
     reservation = creditGuard.reservation
 
     // Separate text files from image/PDF files
-    const textFiles = files.filter(f => {
-      if (f.fileType === "image" || f.fileType === "pdf") return false
-      if (f.content?.startsWith?.("data:image/") || f.content?.startsWith?.("data:application/pdf")) return false
-      return true
-    })
-    const mediaFiles = files.filter(f => f.fileType === "image" || f.fileType === "pdf")
+    const textFiles = files.filter(file => !mediaFiles.includes(file))
     const mediaDataUrls = mediaFiles.map(f => f.content).filter(Boolean) as string[]
 
-    // Without a vision model the text is still extracted; images are skipped.
-    const isTextOnly = !visionReady
-
-    let userPrompt = buildExtractionUserPrompt(
+    const userPrompt = buildExtractionUserPrompt(
       textFiles,
       projectInfo || {},
       mediaFiles.map(file => file.name),
     )
 
-    // If model is text-only but user uploaded images, skip sending images and note it in the prompt
-    let imagesToSend: string[] | undefined
-    if (isTextOnly && mediaFiles.length > 0) {
-      const fileNames = mediaFiles.map(f => f.name).join("、")
-      userPrompt += `\n\n（用户上传了以下图片/PDF文件，当前模型不支持视觉识别，已跳过：${fileNames}）`
-      console.log(`[GEO提取] 没有可用的看图模型 ${GEO_EXTRACT_VISION_MODEL}，跳过 ${mediaFiles.length} 个图片/PDF`)
-    } else if (mediaDataUrls.length > 0) {
-      imagesToSend = mediaDataUrls
-    }
+    const imagesToSend = mediaDataUrls.length > 0 ? mediaDataUrls : undefined
 
-    const timeoutSec = aiConfig.timeout || 300
+    const timeoutSec = vendor === "deepseek" ? 75 : aiConfig.timeout || 300
 
-    console.log(`[GEO提取] 请求: ${aiConfig.model} @ ${url} | 文本文件: ${textFiles.length} | 图片/PDF: ${mediaFiles.length} | 超时: ${timeoutSec}s`)
+    console.log(`[GEO提取] 请求: ${model} @ ${url} | 文本文件: ${textFiles.length} | 图片/PDF: ${mediaFiles.length} | 超时: ${timeoutSec}s`)
 
     const raw = await runCredentialPoolChat({
-      vendor: "qwen",
+      vendor,
       module: "keywordStrategy",
-      model: imagesToSend?.length ? GEO_EXTRACT_VISION_MODEL : aiConfig.model,
+      model,
       legacy: {
         url,
         apiKey: aiConfig.apiKey,
         label: "GEO提取",
       },
+      ...(vendor === "deepseek" ? {
+        maxCredentialAttempts: 1, waitTimeoutMs: 5_000, leaseSeconds: 100,
+        extraBody: { thinking: { type: "disabled" } },
+      } : {}),
       chat: {
         system: EXTRACTION_SYSTEM,
         user: userPrompt,
@@ -287,6 +289,7 @@ async function handler(req: NextRequest) {
         maxTokens: 8192,
         jsonMode: true,
         timeoutSec,
+        ...(vendor === "deepseek" ? { transportRetries: 0, allowWebSearch: false, signal: req.signal } : {}),
       },
       images: imagesToSend,
       requiredCapabilities: imagesToSend?.length ? ["chat"] : ["json"],

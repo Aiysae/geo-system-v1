@@ -1,8 +1,9 @@
+import { nativeCityTool } from "./quote-geo-tool"
 import { fastJudgeExtraBody, openaiCompatChat, type ChatArgs } from "./openai-compat"
 import { chatWithLocalWebSearchTool } from "./tool-loop"
 import { chatWithAuditableExternalSearch, yuanbaoAuditableSearch } from "./auditable-external-search"
 import { extractSourcesFromUnknown } from "./source-extract"
-import { emitPenetrationRequestAudit } from "./blind-request-audit"
+import { completedNativeSearch, attachSearchLocationReceipt, emitPenetrationRequestAudit } from "./blind-request-audit"
 import { buildAiChatUrl, getAiProviderRuntimeSetting } from "@/lib/ai-settings"
 import { getChatRuntimeSetting } from "@/lib/llm/runtime-config"
 import type { AiProviderRuntimeSetting } from "@/types/ai-settings"
@@ -113,6 +114,7 @@ async function readTokenHubEventStream(response: Response): Promise<{
   response: TokenHubResponse
   streamedAnswer: string
   searchObserved: boolean
+  searchCompleted: boolean
 }> {
   if (!response.body) throw new Error(`${LABEL} TokenHub 流式响应为空。`)
 
@@ -121,6 +123,7 @@ async function readTokenHubEventStream(response: Response): Promise<{
   let buffer = ""
   let streamedAnswer = ""
   let searchObserved = false
+  let searchCompleted = false
   let finalResponse: TokenHubResponse | undefined
   let providerRequestId = ""
   let streamError = ""
@@ -143,6 +146,7 @@ async function readTokenHubEventStream(response: Response): Promise<{
     const type = event.type || eventName || ""
     if (type === "response.output_text.delta" && event.delta) streamedAnswer += event.delta
     if (type === "response.output_text.done" && event.text) streamedAnswer = event.text
+    if (type === "response.web_search_call.completed" || completedNativeSearch(event.item)) searchCompleted = true
     if (type.startsWith("response.web_search_call.")) searchObserved = true
     if (event.item?.type === "web_search_call") searchObserved = true
     if (event.response?.id && !providerRequestId) providerRequestId = event.response.id
@@ -172,7 +176,7 @@ async function readTokenHubEventStream(response: Response): Promise<{
       output: [],
     },
     streamedAnswer,
-    searchObserved,
+    searchObserved, searchCompleted,
   }
 }
 
@@ -194,17 +198,7 @@ async function chatTokenHubNativeSearch(
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   // Standard search (the default source) is what Yuanbao users get; the lite
   // tier returned about half as many sources.
-  const tools = [{
-    type: "web_search",
-    search_context_size: "high",
-    user_location: {
-      type: "approximate",
-      country: "CN",
-      ...(args.userLocation?.region ? { region: args.userLocation.region } : {}),
-      ...(args.userLocation?.city ? { city: args.userLocation.city } : {}),
-      timezone: "Asia/Shanghai",
-    },
-  }]
+  const tools = [nativeCityTool("hunyuan_native", args.userLocation)]
   const payload = {
     model: config.model,
     input: args.user,
@@ -213,7 +207,7 @@ async function chatTokenHubNativeSearch(
     max_output_tokens: args.maxTokens ?? 1200,
     stream: true,
   }
-  emitPenetrationRequestAudit(args, {
+  const audit = emitPenetrationRequestAudit(args, {
     endpoint: url,
     model: config.model,
     modelProvider: "tencent_tokenhub",
@@ -249,11 +243,13 @@ async function chatTokenHubNativeSearch(
     let data: TokenHubResponse
     let streamedAnswer = ""
     let searchObserved = false
+    let searchCompleted = false
     if (contentType.includes("text/event-stream")) {
       const streamed = await readTokenHubEventStream(response)
       data = streamed.response
       streamedAnswer = streamed.streamedAnswer
       searchObserved = streamed.searchObserved
+      searchCompleted = streamed.searchCompleted
     } else {
       data = await response.json() as TokenHubResponse
     }
@@ -264,6 +260,7 @@ async function chatTokenHubNativeSearch(
     const parsed = parseTokenHubResponse(data, streamedAnswer)
     const sources = extractSourcesFromUnknown(parsed.annotations, args.user)
     const searchExecuted = searchObserved || parsed.searchExecuted
+    attachSearchLocationReceipt(audit, payload.tools, parsed.providerRequestId, searchCompleted || (data.output || []).some(completedNativeSearch))
     args.onSearchSources?.({
       query: parsed.queries[0] || args.user,
       sources,

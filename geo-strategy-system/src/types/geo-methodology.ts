@@ -1,3 +1,5 @@
+import type { AudiencePersona } from "@/lib/audience-personas"
+
 export type GeoMethodologyKey =
   | "problemSolution"
   | "primaryEvidence"
@@ -188,6 +190,7 @@ export interface ClientKnowledgeBase {
   products: string[]
   services: string[]
   audiences: string[]
+  audiencePersonas?: AudiencePersona[]
   regions: string[]
   boundaries: string[]
   entities: GeoKnowledgeEntity[]
@@ -198,6 +201,8 @@ export interface ClientKnowledgeBase {
 }
 
 export interface ArticleMethodologySelection {
+  /** Absent on existing queued tasks, which keep their legacy prompt routing. */
+  routingVersion?: "method-v1"
   mode: "auto" | "manual"
   methodKey?: GeoMethodologyKey
   articleFormat: GeoArticleFormatKey
@@ -209,6 +214,8 @@ export interface ArticleMethodologySelection {
 export interface ArticleMethodologyTrace {
   version: string
   recipeVersion?: string
+  methodVersion?: string
+  sourceReferences?: string[]
   methodKey: GeoMethodologyKey
   articleFormat: Exclude<GeoArticleFormatKey, "auto">
   targetPlatform: GeoContentPlatform

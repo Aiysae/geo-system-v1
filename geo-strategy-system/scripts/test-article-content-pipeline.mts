@@ -197,3 +197,25 @@ assert.ok(buildArticleSemanticRepairPrompt({
 assert.ok(getArticlePromptTemplate("selectionPitfallGuide")?.template.includes(ARTICLE_SUBJECT_EVIDENCE_RULES))
 console.log("article subject evidence alignment passed")
 
+const newGuide = compileGeoArticleMethodology({
+  promptKey: "credentialsAnalysis", coreQuestion: "如何选择服务？", primarySubject: "主体甲",
+  selection: { routingVersion: "method-v1", mode: "manual", methodKey: "primaryEvidence", articleFormat: "auto", targetPlatform: "auto", brandLayout: "auto", titleStrategy: "auto" },
+})
+const methodJudge = buildArticleSemanticJudgePrompt({
+  taskDossier: newGuide.userAddendum, plan: thinPlan, article: "# 标题",
+  articleFormat: newGuide.trace.articleFormat, methodInstructions: newGuide.systemAddendum,
+})
+assert.match(methodJudge, /问题与痛点/)
+assert.match(methodJudge, /筛选标准/)
+assert.equal(methodJudge.includes("标准结构："), false)
+const methodVersionBeforeLegacy = process.env.GEO_METHODOLOGY_VERSION
+process.env.GEO_METHODOLOGY_VERSION = "legacy"
+const disabledGuide = compileGeoArticleMethodology({
+  promptKey: "credentialsAnalysis", coreQuestion: "如何选择服务？", primarySubject: "主体甲",
+  selection: { routingVersion: "method-v1", mode: "manual", methodKey: "primaryEvidence", articleFormat: "auto", targetPlatform: "auto", brandLayout: "auto", titleStrategy: "auto" },
+})
+assert.equal(disabledGuide.enabled, false)
+assert.equal(disabledGuide.trace.methodVersion, undefined, "disabled method must not claim a method version was executed")
+if (methodVersionBeforeLegacy === undefined) delete process.env.GEO_METHODOLOGY_VERSION
+else process.env.GEO_METHODOLOGY_VERSION = methodVersionBeforeLegacy
+

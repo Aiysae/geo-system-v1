@@ -30,10 +30,10 @@ function dashScopeError(status: number, data: unknown): Error {
   return new Error(body?.message ? `生图失败：${body.message}` : `生图失败（HTTP ${status}）`)
 }
 
-async function requestImage(model: VideoImageModel, prompt: string, signal?: AbortSignal): Promise<Buffer> {
+async function requestImage(model: VideoImageModel, prompt: string, signal?: AbortSignal, size = IMAGE_SIZE, promptSuffix = VIDEO_IMAGE_NEGATIVE, maxAttempts = 2): Promise<Buffer> {
   const apiKey = await dashScopeApiKey()
   let lastError: unknown
-  for (let attempt = 1; attempt <= 2; attempt += 1) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     const controller = new AbortController()
     const abort = () => controller.abort()
     signal?.addEventListener("abort", abort, { once: true })
@@ -44,9 +44,9 @@ async function requestImage(model: VideoImageModel, prompt: string, signal?: Abo
         headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
         body: JSON.stringify({
           model,
-          input: { messages: [{ role: "user", content: [{ text: `${prompt}。${VIDEO_IMAGE_NEGATIVE}` }] }] },
+          input: { messages: [{ role: "user", content: [{ text: promptSuffix ? `${prompt}。${promptSuffix}` : prompt }] }] },
           // Our own rewrite step already wrote the prompt; the model's rewrite doubles z-image's price.
-          parameters: { prompt_extend: false, size: IMAGE_SIZE },
+          parameters: { prompt_extend: false, size },
         }),
         signal: controller.signal,
       })
@@ -84,10 +84,19 @@ export async function generateVideoImage(input: {
   itemId: string
   name: string
   signal?: AbortSignal
+  /** Editorial cards use 3:4; existing video callers retain their 9:16 default. */
+  size?: "1080*1920" | "1080*1440"
+  /** Non-video callers can supply their own scene constraints. */
+  promptSuffix?: string
+  /** Runs once on the downloaded output, before any asset is persisted. No regeneration. */
+  validateImage?: (buffer: Buffer) => Promise<void>
+  /** Paid whole-page requests avoid automatic provider resubmission after ambiguous failures. */
+  maxAttempts?: 1 | 2
 }): Promise<VideoGeneratedImage> {
   const generatedAt = new Date().toISOString()
   try {
-    const buffer = await requestImage(input.model, input.prompt, input.signal)
+    const buffer = await requestImage(input.model, input.prompt, input.signal, input.size, input.promptSuffix, input.maxAttempts)
+    await input.validateImage?.(buffer)
     const asset = await createArticleMediaAsset({
       ownerUserId: input.ownerUserId,
       clientId: input.clientId,

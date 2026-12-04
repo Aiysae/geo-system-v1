@@ -1,6 +1,10 @@
 "use client"
 
-import ResultGuide from "@/components/reports/result-guide"
+import { downloadBlob } from "@/lib/browser-download"
+import { progressFromJob as questionJobProgressFromRecord } from "@/lib/geo-strategy/question-workspace-state"
+
+import { ModelIdentity, ProviderIdentity } from "@/components/model-identity"
+import { ModuleBadge, ModuleIcon } from "@/components/ui/module-icon"
 
 import { useState, useCallback, useEffect, useMemo, useRef } from "react"
 import {
@@ -42,9 +46,11 @@ import {
   SOURCE_PLATFORM_CATEGORY_LABELS,
 } from "@/lib/source-platform-intelligence"
 import { SourcePlatformAdoptionChart } from "@/components/keyword/source-platform-adoption-chart"
+import { StandaloneTitles } from "@/components/keyword/standalone-titles"
+import type { KeywordTitleSet } from "@/types/geo-strategy"
 import { getClientSubjectType } from "@/lib/analysis-subject"
 import { mergeExtractedProfileIntoKnowledgeBase } from "@/lib/client-knowledge-base"
-import {
+import { deriveCoreKeywords,
   KEYWORD_STRATEGY_LANGUAGE_LABELS,
   normalizeKeywordStrategyLanguageStyle,
 } from "@/lib/geo-strategy/keyword-strategy-methodology"
@@ -67,6 +73,7 @@ function clampQuestionCount(value: unknown, fallback = 40, allowCustomMarker = f
 }
 
 interface BrandData {
+  titleSuggestions?: KeywordTitleSet
   id: string
   name: string
   step: ToolStep
@@ -174,11 +181,18 @@ function createBrand(name: string, overrides: Partial<BrandData> = {}): BrandDat
 }
 
 function createBrandFromClient(client: Client): BrandData {
+  const knowledge = client.knowledgeBase
   const fallback = createBrand(client.name, {
     id: client.id,
+    step: "questions",
     projectName: client.ourBrand || client.name,
     industry: client.industry,
     competitorsRaw: client.competitors.join("\n"),
+    audience: knowledge?.audiences.join("、") || "",
+    locationTerms: knowledge?.regions.join("、") || "",
+    productDesc: [knowledge?.summary, knowledge?.products.join("、"), knowledge?.services.join("、")].filter(Boolean).join("\n"),
+    coreAdvantages: (knowledge?.assets || []).filter(asset => asset.kind === "advantage"
+      && !["archived", "expired", "conflicted", "pendingReview"].includes(asset.status)).map(asset => asset.content).join("\n"),
   })
 
   const saved = client.keywordStrategy
@@ -194,6 +208,10 @@ function createBrandFromClient(client: Client): BrandData {
     projectName: saved.projectName || client.ourBrand || client.name,
     industry: saved.industry || client.industry,
     competitorsRaw: saved.competitorsRaw || client.competitors.join("\n"),
+    audience: saved.audience || fallback.audience,
+    locationTerms: saved.locationTerms || fallback.locationTerms,
+    productDesc: saved.productDesc || fallback.productDesc,
+    coreAdvantages: saved.coreAdvantages || fallback.coreAdvantages,
     questionCount: clampQuestionCount(saved.questionCount, fallback.questionCount, true),
     customQuestionCount: clampQuestionCount(saved.customQuestionCount, fallback.customQuestionCount),
     questionModelProvider,
@@ -228,6 +246,16 @@ function createBrandFromClient(client: Client): BrandData {
 function applyRequestedKeywordView(brand: BrandData, urlValue: string): BrandData {
   const target = parseWorkspaceNavigation(urlValue)
   if (target.clientId && target.clientId !== brand.id) return brand
+  const selection = new URL(urlValue, "https://workspace.local").searchParams.get("selection")
+  if (selection && /^[a-f0-9-]{36}$/i.test(selection) && target.module === "keyword" && target.view === "questions" && typeof window !== "undefined") {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(`geo:topic-selection:${selection}`) || "null") as { clientId?: string; terms?: unknown } | null
+      if (saved?.clientId === brand.id && Array.isArray(saved.terms)) {
+        const terms = saved.terms.filter((term): term is string => typeof term === "string" && Boolean(term.trim()) && term.length <= 200).slice(0, 30)
+        if (terms.length) brand = { ...brand, questionCustomKeywords: terms.join("\n"), categoryConfig: { ...brand.categoryConfig, keywordEnabled: true, keywordSource: "custom" } }
+      }
+    } catch { /* Leave the existing keyword draft intact if the tab's selection has expired. */ }
+  }
   if (target.view === "questions" || (target.view === "strategy" && brand.strategyPlan)) {
     const step = target.view === "questions" ? "questions" as const : "strategy" as const
     const next = brand.step === step ? brand : { ...brand, step }
@@ -255,21 +283,6 @@ function applyRequestedKeywordView(brand: BrandData, urlValue: string): BrandDat
 
 function genId(): string {
   return Math.random().toString(36).slice(2, 10)
-}
-
-function deriveCoreKeywords(strategy: GeoStrategyPlan): string[] {
-  const keywords = new Set<string>()
-  for (const term of strategy.profile?.terms || []) {
-    const t = term.trim()
-    if (t) keywords.add(t)
-  }
-  const brand = strategy.profile?.brand_or_product?.trim()
-  if (brand) keywords.add(brand)
-  for (const kw of strategy.keyword_strategy?.core_keywords || []) {
-    const k = kw.keyword?.trim()
-    if (k) keywords.add(k)
-  }
-  return Array.from(keywords)
 }
 
 function parseQuestionKeywords(input: string): string[] {
@@ -400,15 +413,6 @@ function calculateQuestionSectionPlan(
   return {
     counts,
     totalCount: counts.keyword + counts.weakness + counts.painScenario,
-  }
-}
-
-function questionJobProgressFromRecord(job: QuestionJobRecord): QuestionJobProgress {
-  return {
-    completedCount: job.completedCount,
-    totalCount: job.totalCount,
-    currentBatch: job.currentBatch,
-    totalBatches: job.totalBatches,
   }
 }
 
@@ -567,7 +571,7 @@ async function readExcelWorkbook(file: File): Promise<string> {
 }
 
 async function renderPdfToImages(file: File): Promise<UploadedFile[]> {
-  const pdfjs = await import("pdfjs-dist/build/pdf.mjs")
+  const pdfjs = await import("pdfjs-dist/build/pdf.min.mjs")
   pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url).toString()
 
   const buffer = await readFileAsArrayBuffer(file)
@@ -586,7 +590,7 @@ async function renderPdfToImages(file: File): Promise<UploadedFile[]> {
 
     canvas.width = Math.ceil(viewport.width)
     canvas.height = Math.ceil(viewport.height)
-    await page.render({ canvasContext: context, viewport }).promise
+    await page.render({ canvas, canvasContext: context, viewport }).promise
 
     const content = canvas.toDataURL("image/jpeg", 0.86)
     pages.push({
@@ -1471,36 +1475,16 @@ export default function KeywordStrategyModule({ client, onChangeClient, onExport
       <div className="geo-module-header">
         <div className="flex w-full flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="geo-module-icon">
-              <Sparkles className="h-4 w-4 text-white" />
-            </div>
+            <ModuleBadge module="keyword" />
             <div className="min-w-0">
               <div className="geo-module-title">
-                关键词策略
-              </div>
-              <div className="geo-module-description truncate">
-                当前客户：{client.name}
+                选题与策略
               </div>
             </div>
-          </div>
-          <div className="rounded-lg border border-[#DCE6F2] bg-[#F8FAFD] px-3 py-2 text-xs text-slate-600">
-            资料整理、策略规划与问题生成
           </div>
         </div>
       </div>
 
-      <ResultGuide
-        title="关键词策略导读"
-        status={extractJobRef || advantagesJobRef || strategyJobRef ? "策略处理中" : ab.strategyPlan ? "已有策略方案" : ab.extractedProfile ? "待确认资料" : "待整理资料"}
-        summary={ab.strategyPlan?.summary || (ab.extractedProfile ? "资料已整理，确认客户画像、优势和证据后，即可生成关键词与内容策略。" : "把客户需求、产品优势和真实证据整理成关键词、用户问题与发布计划。")}
-        facts={ab.strategyPlan ? [
-          { label: "核心关键词", value: `${ab.strategyPlan.keyword_strategy.core_keywords.length} 个` },
-          { label: "已生成疑问句", value: `${ab.questions.length} 条` },
-          { label: "执行阶段", value: `${ab.strategyPlan.execution_roadmap.length} 个` },
-        ] : []}
-        note={extractJobRef || advantagesJobRef || strategyJobRef ? "新任务完成前，已展示方案仍为此前版本。" : "关键词和问题是内容规划依据；生成方案不代表已经发布或获得 AI 推荐。"}
-        nextSteps={ab.strategyPlan ? ["先核对策略总览中的目标客户与核心关键词。", ab.questions.length ? "从疑问句池中确认优先回答的问题，并结合执行排期安排内容。" : "由项目负责人生成疑问句池，再安排内容制作。", "执行后在周月报中查看动作与检测变化。"] : ab.extractedProfile ? ["检查整理结果中的事实、优势与证据来源。", "由项目负责人确认资料并生成策略。"] : ["补充客户资料、产品服务和目标用户。", "由项目负责人整理资料，核对后进入策略规划。"]}
-      />
         <div className="overflow-x-auto border-b border-[#E8EEF5] bg-[#F8FAFD] px-3 pt-3 sm:px-5 lg:px-6">
           <KeywordTabs
             current={ab.step}
@@ -1512,6 +1496,13 @@ export default function KeywordStrategyModule({ client, onChangeClient, onExport
         </div>
 
         <main className="px-3 py-4 sm:px-5 lg:px-6">
+          <StandaloneTitles key={client.id} clientId={client.id} jobRef={client.backgroundJobs?.keywordTitles}
+            result={activeBrand.titleSuggestions}
+            onChange={(ref, result) => {
+              if (result) updateBrand({ titleSuggestions: result })
+              onChangeClient({ backgroundJobs: backgroundJobsWith("keywordTitles", ref),
+                ...(!client.keywordStrategy ? { keywordStrategy: { ...activeBrand, titleSuggestions: result } } : {}) })
+            }} />
           {(extractJobRef || advantagesJobRef || strategyJobRef) && (
             <KeywordBackgroundJobNotice
               label={activeKeywordJobLabel}
@@ -1709,13 +1700,13 @@ function KeywordTabs({
 }) {
   const active = keywordViewOf(current)
   const tabs: { key: KeywordView; step: ToolStep; label: string; status: string }[] = [
+    { key: "questions", step: "questions", label: "疑问句选题", status: questionTotal > 0 ? `${questionTotal} 条` : "未生成" },
     { key: "profile", step: profileReady ? "extraction" : "input", label: "资料整理", status: profileReady ? "已整理" : "未整理" },
-    { key: "strategy", step: "strategy", label: "策略报告", status: strategyReady ? "已生成" : "未生成" },
-    { key: "questions", step: "questions", label: "疑问句", status: questionTotal > 0 ? `${questionTotal} 条` : "未生成" },
+    { key: "strategy", step: "strategy", label: "完整策略", status: strategyReady ? "已生成" : "未生成" },
   ]
 
   return (
-    <div role="tablist" aria-label="关键词策略功能" className="mb-3 flex min-w-[420px] items-center gap-1.5 sm:min-w-0">
+    <div role="tablist" aria-label="关键词策略功能" className="mb-3 flex items-center gap-1.5">
       {tabs.map(tab => {
         const selected = tab.key === active
         return (
@@ -1729,7 +1720,7 @@ function KeywordTabs({
               ${selected ? "bg-[#1677FF] text-white shadow-sm" : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-[#F0F7FF] hover:text-[#0958D9]"}`}
           >
             {tab.label}
-            <span className={`rounded px-1.5 py-0.5 text-[10px] ${selected ? "bg-white/20 text-white" : "bg-slate-100 text-slate-500"}`}>{tab.status}</span>
+            <span className={`hidden rounded px-1.5 py-0.5 text-[10px] sm:inline ${selected ? "bg-white/20 text-white" : "bg-slate-100 text-slate-500"}`}>{tab.status}</span>
           </button>
         )
       })}
@@ -1858,7 +1849,7 @@ function InputStep({
                               ? "Excel"
                               : "文本"}
                     </span>
-                    <button onClick={() => onRemoveFile(f.id)} className="text-slate-300 hover:text-red-400 transition">
+                    <button type="button" onClick={() => onRemoveFile(f.id)} aria-label={`移除文件 ${f.name}`} title={`移除文件 ${f.name}`} className="text-slate-300 hover:text-red-400 transition">
                       <X className="h-3.5 w-3.5" />
                     </button>
                   </div>
@@ -1989,6 +1980,10 @@ function InputStep({
             </div>
           )}
 
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+            <span>资料整理模型</span>
+            <ModelIdentity model={modelName} />
+          </div>
           {!modelConfigured && (
             <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 text-xs text-amber-700 flex items-start gap-2">
               <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
@@ -2097,7 +2092,7 @@ function ExtractionStep({
     <div className="space-y-6 animate-fade-in-up">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-xl font-bold text-slate-800">确认整理结果</h1>
+          <h1 className="geo-display-title text-xl font-bold text-slate-800">确认整理结果</h1>
           <p className="text-xs text-slate-500 mt-1">编辑、删除或新增条目后，点击「确认并生成策略」</p>
         </div>
         <div className="flex items-center gap-2">
@@ -2246,6 +2241,10 @@ function ExtractionStep({
               }`}>
                 <div className="flex items-center gap-1.5 pt-1">
                   <button onClick={() => updateItem(section.key, i, { enabled: !item.enabled })}
+                    type="button"
+                    aria-label={`${item.enabled ? "停用" : "启用"}条目 ${item.text || i + 1}`}
+                    title={item.enabled ? "停用此条目" : "启用此条目"}
+                    aria-pressed={item.enabled}
                     className={`p-1 rounded-md transition ${item.enabled ? "text-emerald-500 hover:text-emerald-600" : "text-slate-300 hover:text-slate-400"}`}>
                     {item.enabled ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
                   </button>
@@ -2260,6 +2259,9 @@ function ExtractionStep({
                   <span className="text-[10px] text-amber-500 whitespace-nowrap bg-amber-50 px-1.5 py-0.5 rounded">资料较少</span>
                 )}
                 <button onClick={() => removeItem(section.key, i)}
+                  type="button"
+                  aria-label={`删除条目 ${item.text || i + 1}`}
+                  title="删除此条目"
                   className="p-1 text-slate-300 hover:text-red-400 transition shrink-0">
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
@@ -2512,7 +2514,7 @@ function StrategyStep({
       {/* Header */}
       <div className="flex items-start justify-between flex-wrap gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-800">{plan.project_name || "GEO 优化策略方案"}</h1>
+          <h1 className="geo-display-title text-xl font-bold text-slate-800">{plan.project_name || "GEO 优化策略方案"}</h1>
           <p className="text-xs text-slate-500 mt-1">{plan.profile?.industry} · {plan.profile?.audience}</p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
@@ -2588,7 +2590,7 @@ function StrategyStep({
       )}
 
       {/* Strategy summary */}
-      <Card title="策略总览" icon={<Sparkles className="h-4 w-4 text-blue-500" />}>
+      <Card title="策略总览" icon={<ModuleIcon module="keyword" className="h-4 w-4 text-blue-500" />}>
         <p className="text-sm text-slate-600 leading-relaxed whitespace-pre-wrap">{plan.summary || "（待生成）"}</p>
       </Card>
 
@@ -2821,13 +2823,13 @@ function StrategyStep({
 
       {/* Media Plan */}
       {plan.media_plan && plan.media_plan.length > 0 && (
-        <Card title="自媒体发文策略" icon={<FileText className="h-4 w-4 text-orange-500" />}>
+        <Card title="自媒体发文策略" icon={<ModuleIcon module="publishing" className="h-4 w-4 text-orange-500" />}>
           <MediaPlanTable items={plan.media_plan} />
         </Card>
       )}
 
       {plan.authority_media_plan && plan.authority_media_plan.length > 0 && (
-        <Card title="官媒与权威信源策略" icon={<FileText className="h-4 w-4 text-[#FA8C16]" />}>
+        <Card title="官媒与权威信源策略" icon={<ModuleIcon module="media" className="h-4 w-4 text-[#FA8C16]" />}>
           <MediaPlanTable items={plan.authority_media_plan} />
         </Card>
       )}
@@ -2946,7 +2948,7 @@ function QuestionsStep({
   const isPerson = subjectType === "person"
   const hasQuestions = questions.length > 0
   const [showJson, setShowJson] = useState(false)
-  const [showQuestionSettings, setShowQuestionSettings] = useState(false)
+  const [showQuestionSettings, setShowQuestionSettings] = useState(Boolean(questionCustomKeywords.trim()))
   const questionPoolRef = useRef<HTMLDivElement>(null)
   const questionAdvantages = extractQuestionAdvantages(plan)
 
@@ -2967,8 +2969,8 @@ function QuestionsStep({
         <div className="flex flex-col gap-3 rounded-xl border border-[#D7E5F2] bg-[#F8FBFF] px-4 py-3 text-xs leading-5 text-slate-600 sm:flex-row sm:items-center sm:justify-between">
           <span>
             {planSource === "profile"
-              ? "还没有策略报告，疑问句会按「资料整理」里确认的客户画像生成。生成策略报告后再生成，可以用上策略里的关键词。"
-              : "还没有整理客户资料，疑问句只按客户名称、行业和下方填写的关键词生成。建议在“关键词”里选择自定义并填写，或先整理资料。"}
+              ? "将使用已确认的企业资料生成选题，也可补充本次关键词。"
+              : "将使用当前品牌信息与下方关键词生成选题；需要补充企业资料时可进入资料整理。"}
           </span>
           <button
             type="button"
@@ -3334,54 +3336,25 @@ function QuestionSettingsPanel({
 
   return (
     <div className="space-y-4">
-      <div className="text-xs text-slate-500">可选择生成关键词、劣势、痛点场景三类疑问句。</div>
+      <label className="block text-xs font-medium text-slate-600">
+        本次关键词（选填）
+        <textarea
+          aria-label="本次选题关键词"
+          value={keywordSource === "custom" ? questionCustomKeywords : ""}
+          onChange={event => {
+            onQuestionCustomKeywordsChange(event.target.value)
+            updateConfig({ keywordEnabled: true, keywordSource: event.target.value.trim() ? "custom" : "system" })
+          }}
+          rows={3}
+          placeholder="每行一个关键词；留空使用已确认的企业资料与策略推荐词"
+          className="mt-1.5 w-full resize-y rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm leading-6 outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+        />
+      </label>
 
-      <div className="space-y-3 rounded-lg border border-[#DCE6F2] bg-[#F8FAFD] p-4">
-        <h3 className="text-xs font-semibold text-slate-600">基础设置</h3>
-        <div className="rounded-lg border border-slate-200 bg-white p-3">
-          <div className="mb-3 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <div className="text-[11px] font-semibold text-slate-600">选择模型</div>
-              <div className="text-[10px] text-slate-400">不同模型会分别生成独立结果</div>
-            </div>
-            <div className="inline-flex w-fit rounded-lg border border-slate-200 bg-slate-50 p-0.5">
-              {(["qwen", "doubao"] as QuestionModelProvider[]).map(provider => (
-                <button
-                  key={provider}
-                  type="button"
-                  onClick={() => onQuestionModelProviderChange(provider)}
-                  className={`text-[11px] px-3 py-1.5 rounded-md transition ${questionModelProvider === provider ? "bg-[#003EB3] text-white shadow-sm" : "text-slate-500 hover:bg-white"}`}
-                >
-                  {QUESTION_MODEL_PROVIDER_LABELS[provider]}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-start">
-            <div>
-              <label className="text-[11px] font-medium text-slate-500">具体模型</label>
-              <select
-                value={questionModel}
-                onChange={e => onQuestionModelChange(e.target.value)}
-                className="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
-              >
-                {QUESTION_MODEL_OPTIONS[questionModelProvider].map(option => (
-                  <option key={option.model} value={option.model}>{option.label} · {option.model}</option>
-                ))}
-              </select>
-              <div className="mt-1 text-[10px] leading-4 text-slate-400">
-                {selectedModelOption?.description || "请选择一个可用模型。"}
-              </div>
-            </div>
-            <div className={`rounded-lg border px-3 py-2 text-[11px] ${selectedProviderStatusTone}`}>
-              <div className="font-semibold">{QUESTION_MODEL_PROVIDER_LABELS[questionModelProvider]}</div>
-              <div>{selectedProviderStatusText}</div>
-            </div>
-          </div>
-        </div>
+      <div>
         <div className="flex flex-wrap items-end gap-4">
           <div>
-            <label className="text-[11px] font-medium text-slate-500">系统建议总量</label>
+            <label className="text-[11px] font-medium text-slate-500">生成数量</label>
             <select value={questionCount} onChange={e => onQuestionCountChange(Number(e.target.value))}
               className="mt-1 block text-xs px-3 py-2 rounded-lg border border-slate-200 bg-white outline-none">
               <option value={20}>20 条</option>
@@ -3405,15 +3378,62 @@ function QuestionSettingsPanel({
             </div>
           )}
         </div>
-        <div className="text-[10px] text-slate-400">
-          系统建议按总量分配；自定义按填写数量生成；按关键词会为每个关键词建立独立批次。
-        </div>
       </div>
 
       {questionStatus === "generating" && questionJobProgress && (
         <QuestionJobProgressBar progress={questionJobProgress} />
       )}
 
+      <details className="rounded-lg border border-slate-200 p-3">
+        <summary className="cursor-pointer text-xs font-medium text-slate-600">模型与生成范围</summary>
+        <div className="mt-3 space-y-3">
+        <div className="rounded-lg border border-slate-200 bg-white p-3">
+          <div className="mb-3 flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <div className="text-[11px] font-semibold text-slate-600">选择模型</div>
+              <div className="text-[10px] text-slate-400">不同模型会分别生成独立结果</div>
+            </div>
+            <div className="inline-flex w-fit rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+              {(["qwen", "doubao"] as QuestionModelProvider[]).map(provider => (
+                <button
+                  key={provider}
+                  type="button"
+                  onClick={() => onQuestionModelProviderChange(provider)}
+                  className={`text-[11px] px-3 py-1.5 rounded-md transition ${questionModelProvider === provider ? "bg-[#003EB3] text-white shadow-sm" : "text-slate-500 hover:bg-white"}`}
+                >
+                  <ProviderIdentity provider={provider} label={QUESTION_MODEL_PROVIDER_LABELS[provider]} />
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-start">
+            <div>
+              <label className="text-[11px] font-medium text-slate-500">具体模型</label>
+              <select
+                value={questionModel}
+                onChange={e => onQuestionModelChange(e.target.value)}
+                className="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
+              >
+                {QUESTION_MODEL_OPTIONS[questionModelProvider].map(option => (
+                  <option key={option.model} value={option.model}>{option.label} · {option.model}</option>
+                ))}
+              </select>
+              <ModelIdentity
+                model={questionModel}
+                provider={questionModelProvider}
+                label={selectedModelOption ? `${selectedModelOption.label} · ${questionModel}` : questionModel}
+                className="mt-2 text-[11px] text-slate-600"
+              />
+              <div className="mt-1 text-[10px] leading-4 text-slate-400">
+                {selectedModelOption?.description || "请选择一个可用模型。"}
+              </div>
+            </div>
+            <div className={`rounded-lg border px-3 py-2 text-[11px] ${selectedProviderStatusTone}`}>
+              <ProviderIdentity provider={questionModelProvider} label={QUESTION_MODEL_PROVIDER_LABELS[questionModelProvider]} className="font-semibold" />
+              <div>{selectedProviderStatusText}</div>
+            </div>
+          </div>
+        </div>
       <div className="space-y-3">
         <div className="rounded-lg border border-blue-100 bg-blue-50/40 p-4">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -3471,15 +3491,7 @@ function QuestionSettingsPanel({
                 {sourceButton("system", keywordSource, () => updateConfig({ keywordSource: "system" }), "系统推荐")}
                 {sourceButton("custom", keywordSource, () => updateConfig({ keywordSource: "custom" }), "自定义")}
               </div>
-              {keywordSource === "custom" && (
-                <textarea
-                  value={questionCustomKeywords}
-                  onChange={e => onQuestionCustomKeywordsChange(e.target.value)}
-                  rows={3}
-                  placeholder={"每行一个关键词，也可用逗号/顿号分隔\n例如：AI Agent 工具\n企业级智能体"}
-                  className="w-full resize-y rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs leading-relaxed text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100"
-                />
-              )}
+
             </div>
           </div>
           {previewKeywords.length > 0 && (
@@ -3622,24 +3634,16 @@ function QuestionSettingsPanel({
         </div>
       </div>
 
-      <div className="rounded-lg border border-slate-200 bg-[#F8FAFD] p-4">
-        <div className="mb-2 flex items-center justify-between text-xs">
-          <span className="font-semibold text-slate-600">本次生成预览</span>
-          <span className={`font-bold ${totalTooHigh || noSectionsSelected ? "text-red-600" : "text-slate-800"}`}>
-            合计 {sectionPlan.totalCount} 条
-          </span>
         </div>
-        <div className="mb-3">
-          <CreditCostBadge
-            featureKey="keywordQuestionUnit"
-            units={Math.max(1, sectionPlan.totalCount)}
-          />
+      </details>
+
+      <div className="space-y-2 border-t border-slate-100 pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className={`font-semibold ${totalTooHigh || noSectionsSelected ? "text-red-600" : "text-slate-700"}`}>本次合计 {sectionPlan.totalCount} 条</span>
+          <CreditCostBadge featureKey="keywordQuestionUnit" units={Math.max(1, sectionPlan.totalCount)} />
         </div>
-        <div className="space-y-1 text-[11px]">
-          <div className="flex justify-between"><span className="text-slate-500">关键词生成</span><span className="font-medium text-slate-700">{sectionPlan.counts.keyword} 条</span></div>
-          <div className="flex justify-between"><span className="text-slate-500">劣势生成</span><span className="font-medium text-slate-700">{sectionPlan.counts.weakness} 条</span></div>
-          <div className="flex justify-between"><span className="text-slate-500">痛点场景生成</span><span className="font-medium text-slate-700">{sectionPlan.counts.painScenario} 条</span></div>
-        </div>
+        <p className="text-[11px] text-slate-500">关键词 {sectionPlan.counts.keyword} · 劣势 {sectionPlan.counts.weakness} · 痛点场景 {sectionPlan.counts.painScenario}</p>
+        {selectedProviderMissingKey && <p role="status" className="text-xs text-amber-700">当前模型暂不可用，请展开“模型与生成范围”选择可用模型。</p>}
         {noSectionsSelected && (
           <div className="mt-3 flex items-start gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-600">
             <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -3866,17 +3870,6 @@ function GlobeIcon({ className }: { className?: string }) {
   )
 }
 
-function downloadBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement("a")
-  a.href = url
-  a.download = filename
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
-  URL.revokeObjectURL(url)
-}
-
 async function loadShituWordLogo(): Promise<Uint8Array> {
   const response = await fetch("/brand/shitu-lockup-transparent-v2.png", { cache: "force-cache" })
   if (!response.ok) throw new Error("势途 Logo 读取失败，请刷新页面后重试。")
@@ -4057,128 +4050,4 @@ function generateMarkdown(
 
 function buildSection(title: string, content: string): string[] {
   return [`## ${title}`, ``, content, ``]
-}
-
-// ==================== Export: Word HTML ====================
-
-/** @deprecated 当前界面已改用真正的 DOCX 生成器，仅保留用于旧数据兼容。 */
-export function generateLegacyWordHtml(
-  plan: GeoStrategyPlan,
-  questions: QuestionItem[],
-): string {
-  const h = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-  const parts: string[] = [
-    `<html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'>`,
-    `<head><meta charset="utf-8"><title>${h(plan.project_name)}</title>`,
-    `<style>body{font-family:'微软雅黑',sans-serif;font-size:12pt;color:#1e293b;line-height:1.6;margin:2cm}h1{font-size:22pt;color:#003EB3;border-bottom:2px solid #003EB3;padding-bottom:8px}h2{font-size:16pt;color:#003EB3;margin-top:24px}h3{font-size:13pt;color:#475569;margin-top:16px}table{border-collapse:collapse;width:100%;margin:12px 0;font-size:10pt}td,th{border:1px solid #cbd5e1;padding:6px 10px;text-align:left;vertical-align:top}th{background:#f1f5f9;color:#475569;font-weight:600}tr:nth-child(even){background:#f8fafc}.tag{display:inline-block;padding:2px 8px;border-radius:4px;font-size:9pt;margin:2px}.bar-track{height:10px;background:#e2e8f0;border-radius:2px;overflow:hidden;min-width:140px}.bar-fill{height:10px;border-radius:2px}ul{list-style:none;padding:0}li{padding:4px 0}</style></head><body>`,
-    `<h1>${h(plan.project_name || "GEO 优化策略方案")}</h1>`,
-  ]
-
-  if (plan.summary) {
-    parts.push(`<h2>策略总览</h2><p>${h(plan.summary)}</p>`)
-  }
-
-  if (plan.profile) {
-    const p = plan.profile
-    parts.push(`<h2>客户画像</h2><table>`)
-    if (p.brand_or_product) parts.push(`<tr><td width="120"><b>品牌/产品</b></td><td>${h(p.brand_or_product)}</td></tr>`)
-    if (p.industry) parts.push(`<tr><td><b>行业</b></td><td>${h(p.industry)}</td></tr>`)
-    if (p.audience) parts.push(`<tr><td><b>目标受众</b></td><td>${h(p.audience)}</td></tr>`)
-    if (p.product_description) parts.push(`<tr><td><b>产品说明</b></td><td>${h(p.product_description)}</td></tr>`)
-    if (p.business_goals) parts.push(`<tr><td><b>商业目标</b></td><td>${h(p.business_goals)}</td></tr>`)
-    if (p.competitors?.length) parts.push(`<tr><td><b>竞品</b></td><td>${h(p.competitors.join("、"))}</td></tr>`)
-    for (const [label, items] of [["痛点", p.pain_points], ["优势", p.advantages], ["劣势", p.weaknesses], ["场景", p.scenes]] as const) {
-      if (items.length) parts.push(`<tr><td><b>${label}</b></td><td>${items.map(i => `<span class="tag" style="background:#f1f5f9;border:1px solid #e2e8f0;padding:2px 6px;margin:2px;border-radius:4px">${h(i)}</span>`).join(" ")}</td></tr>`)
-    }
-    parts.push(`</table>`)
-  }
-
-  // Keyword strategy
-  if (plan.keyword_strategy) {
-    parts.push(`<h2>关键词策略</h2>`)
-    for (const [title, kws] of [["核心关键词", plan.keyword_strategy.core_keywords], ["痛点/优势关键词", plan.keyword_strategy.pain_advantage_keywords], ["劣势转化关键词", plan.keyword_strategy.weakness_conversion_keywords], ["场景需求关键词", plan.keyword_strategy.scenario_keywords]] as const) {
-      if (kws.length) {
-        parts.push(`<h3>${title}</h3><table><tr><th>优先级</th><th>关键词</th><th>逻辑</th></tr>`)
-        kws.forEach(kw => parts.push(`<tr><td>P${h(kw.priority)}</td><td>${h(kw.keyword)}</td><td>${h(kw.logic)}</td></tr>`))
-        parts.push(`</table>`)
-      }
-    }
-  }
-
-  // Official site
-  if (plan.official_site_strategy?.length) {
-    parts.push(`<h2>官网建设策略</h2><table><tr><th>模块</th><th>建设动作</th><th>目标</th></tr>`)
-    plan.official_site_strategy.forEach(s => {
-      parts.push(`<tr><td>${h(s.module)}</td><td>${h(s.action)}</td><td>${h(s.goal)}</td></tr>`)
-    })
-    parts.push(`</table>`)
-  }
-
-  // Third party sites
-  if (plan.third_party_site_strategy?.length) {
-    parts.push(`<h2>第三方网站策略</h2>`)
-    plan.third_party_site_strategy.forEach(s => {
-      parts.push(`<h3>${h(s.suggested_name)}</h3><table><tr><td width="100"><b>类型</b></td><td>${h(s.site_type)}</td></tr><tr><td><b>定位</b></td><td>${h(s.positioning)}</td></tr><tr><td><b>内容栏目</b></td><td>${h(s.content_pillars)}</td></tr>${s.weakness_conversion ? `<tr><td><b>劣势转优势</b></td><td>${h(s.weakness_conversion)}</td></tr>` : ""}<tr><td><b>交叉验证</b></td><td>${h(s.cross_validation_role)}</td></tr></table>`)
-    })
-  }
-
-  if (plan.source_platform_snapshot?.platforms.length) {
-    const categoryColors: Record<SourcePlatformCategory, string> = {
-      self_media: "#1677FF",
-      industry_vertical: "#00B8D9",
-      authority_media: "#FA8C16",
-      government_association: "#F5222D",
-      brand_official: "#6F42C1",
-      other: "#94A3B8",
-    }
-    parts.push(`<h2>AI 信源平台采信率排名</h2>`)
-    parts.push(`<p>统计口径：平台采信率 = 引用该平台的独立联网回答数 ÷ ${plan.source_platform_snapshot.successful_answer_count} 次成功联网回答。跨模型、跨独立回答重复引用会分别计入。</p>`)
-    parts.push(`<table><tr><th width="42">排名</th><th width="110">平台</th><th width="95">类型</th><th>采信率</th><th width="70">引用事件</th></tr>`)
-    plan.source_platform_snapshot.platforms.forEach((platform, index) => {
-      const color = categoryColors[platform.category]
-      const width = Math.max(platform.adoption_rate, platform.adoption_rate > 0 ? 2 : 0)
-      parts.push(`<tr><td>${index + 1}</td><td><b>${h(platform.platform)}</b></td><td>${h(SOURCE_PLATFORM_CATEGORY_LABELS[platform.category])}</td><td><div class="bar-track"><div class="bar-fill" style="width:${width}%;background:${color}"></div></div><div style="margin-top:3px;color:#64748b">${platform.adoption_rate}% · 命中 ${platform.answer_hits}/${plan.source_platform_snapshot?.successful_answer_count || 0}</div></td><td>${platform.citation_events}</td></tr>`)
-    })
-    parts.push(`</table>`)
-  }
-
-  // Media plan
-  if (plan.media_plan?.length) {
-    parts.push(`<h2>自媒体发文策略</h2><table><tr><th>平台与依据</th><th>角色</th><th>关键词</th><th>标题示例</th><th>节奏</th></tr>`)
-    plan.media_plan.forEach(m => parts.push(`<tr><td><b>${h(m.platform)}</b><br><span style="color:#64748b">${h(SOURCE_PLATFORM_CATEGORY_LABELS[m.platform_type || "other"])} · ${m.source_origin === "penetration_detected" ? `检测命中 · 采信率 ${m.adoption_rate || 0}%` : "系统补充"}</span></td><td>${h(m.role)}</td><td>${h(m.keyword_focus)}</td><td>${h(m.sample_title)}</td><td>${h(m.cadence)}</td></tr>`))
-    parts.push(`</table>`)
-  }
-
-  if (plan.authority_media_plan?.length) {
-    parts.push(`<h2>官媒与权威信源策略</h2><table><tr><th>平台与依据</th><th>传播角色</th><th>关键词</th><th>标题示例</th><th>节奏</th></tr>`)
-    plan.authority_media_plan.forEach(m => parts.push(`<tr><td><b>${h(m.platform)}</b><br><span style="color:#64748b">${h(SOURCE_PLATFORM_CATEGORY_LABELS[m.platform_type || "other"])} · ${m.source_origin === "penetration_detected" ? `检测命中 · 采信率 ${m.adoption_rate || 0}%` : "系统补充"}</span></td><td>${h(m.role)}</td><td>${h(m.keyword_focus)}</td><td>${h(m.sample_title)}</td><td>${h(m.cadence)}</td></tr>`))
-    parts.push(`</table>`)
-  }
-
-  // Questions
-  if (questions.length) {
-    parts.push(`<h2>疑问句池</h2><table><tr><th>#</th><th>问题</th><th>分类</th><th>关键词</th></tr>`)
-    questions.forEach(q => parts.push(`<tr><td>${h(q.id)}</td><td>${h(q.question)}</td><td>${h(q.category)}</td><td>${h(q.keyword)}</td></tr>`))
-    parts.push(`</table>`)
-  }
-
-  // Execution roadmap
-  if (plan.execution_roadmap?.length) {
-    parts.push(`<h2>执行排期</h2><table><tr><th>阶段</th><th>重点</th><th>交付物</th></tr>`)
-    plan.execution_roadmap.forEach(e => parts.push(`<tr><td>${h(e.phase)}</td><td>${h(e.focus)}</td><td>${h(e.deliverable)}</td></tr>`))
-    parts.push(`</table>`)
-  }
-
-  // Geo monitoring
-  if (plan.geo_monitoring_plan?.length) {
-    parts.push(`<h2>GEO 复盘指标</h2><table><tr><th>指标</th><th>方法与频率</th><th>目标</th><th>内容动作与证据</th></tr>`)
-    plan.geo_monitoring_plan.forEach(g => parts.push(
-      `<tr><td>${h(g.metric)}</td><td>${h([g.method, g.cadence].filter(Boolean).join("；"))}</td><td>${h(g.target)}</td><td>${h([g.contentAction, g.evidenceRequired].filter(Boolean).join("；"))}</td></tr>`,
-    ))
-    parts.push(`</table>`)
-  }
-
-  parts.push(`<p style="color:#94a3b8;font-size:9pt;margin-top:40px">Generated by 势途 GEO · ${new Date().toLocaleDateString("zh-CN")}</p>`)
-  parts.push(`</body></html>`)
-  return parts.join("\n")
 }

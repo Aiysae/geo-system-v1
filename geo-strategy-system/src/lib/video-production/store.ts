@@ -57,13 +57,14 @@ export async function deleteVideoProductionItem(item: StoredVideoProductionItem)
 export async function listVideoProductionItems(
   dataOwnerUserId: string,
   clientId: string,
+  batchId?: string,
 ): Promise<StoredVideoProductionItem[]> {
   const ids = await kv.smembers<string[]>(indexKey(dataOwnerUserId, clientId))
   const items = await Promise.all((ids || []).map(id => getVideoProductionItem(id)))
   const missing = (ids || []).filter((_, index) => !items[index])
   if (missing.length > 0) await kv.srem(indexKey(dataOwnerUserId, clientId), ...missing)
   return items
-    .filter((item): item is StoredVideoProductionItem => Boolean(item))
+    .filter((item): item is StoredVideoProductionItem => Boolean(item) && (!batchId || item?.batchId === batchId))
     .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
     .slice(0, MAX_LISTED_ITEMS)
 }

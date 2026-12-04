@@ -1,5 +1,6 @@
 import type { Metadata } from "next"
 import { AuthenticatedAppShell } from "@/components/auth/authenticated-app-shell"
+import { getInitialWorkspaceSession } from "@/lib/workspace-session"
 import { parseWorkspaceNavigation } from "@/lib/workspace-navigation"
 
 export const dynamic = "force-dynamic"
@@ -21,5 +22,7 @@ export default async function WorkspacePage({
     const first = Array.isArray(value) ? value[0] : value
     if (first) params.set(key, first)
   }
-  return <AuthenticatedAppShell initialNavigation={parseWorkspaceNavigation(params)} />
+  const navigation = parseWorkspaceNavigation(params)
+  const session = await getInitialWorkspaceSession("/workspace?" + params.toString(), navigation)
+  return <AuthenticatedAppShell initialNavigation={navigation} initialSession={session} />
 }

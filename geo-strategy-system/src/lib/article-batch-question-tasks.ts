@@ -1,4 +1,4 @@
-import type { ArticleBatchQuestionTask } from "@/types"
+import type { ArticleBatchQuestionTask, ArticleGenerationState } from "@/types"
 
 function normalizedQuestion(value: string): string {
   return String(value || "")
@@ -12,6 +12,34 @@ function stableTaskKey(task: ArticleBatchQuestionTask): string {
   if (task.materialId) return `material:${task.materialId}`
   if (task.questionId) return `question:${task.questionId}`
   return ""
+}
+
+/** One selected record owns the question, advantage and optional metadata together. */
+export function articleQuestionFields(task: ArticleBatchQuestionTask) {
+  return {
+    coreQuestion: task.question,
+    keywords: task.keyword || "",
+    advantages: task.matchedAdvantage || "",
+    selectedQuestionTask: { ...task },
+  }
+}
+
+export function activeArticleQuestionTask(
+  article: Pick<ArticleGenerationState, "coreQuestion" | "selectedQuestionTask">,
+  availableTasks: ArticleBatchQuestionTask[] = [],
+): ArticleBatchQuestionTask | undefined {
+  const question = normalizedQuestion(article.coreQuestion)
+  if (!question) return undefined
+  if (article.selectedQuestionTask && normalizedQuestion(article.selectedQuestionTask.question) === question) {
+    return article.selectedQuestionTask
+  }
+  const matches = availableTasks.filter(task => normalizedQuestion(task.question) === question)
+  return matches.length === 1 ? matches[0] : undefined
+}
+
+export function changeArticleQuestion(article: ArticleGenerationState, question: string): ArticleGenerationState {
+  if (normalizedQuestion(question) === normalizedQuestion(article.coreQuestion)) return { ...article, coreQuestion: question }
+  return { ...article, coreQuestion: question, keywords: "", advantages: "", selectedQuestionTask: undefined }
 }
 
 export function resolveArticleBatchQuestionTasks(input: {
@@ -48,8 +76,8 @@ export function resolveArticleBatchQuestionTasks(input: {
       && Boolean(preferredKey)
       && availableKeys.has(preferredKey)
       && !used.has(preferredKey)
-    const fallback = (byQuestion.get(questionKey) || [])
-      .find(candidate => !used.has(candidate.key))
+    const candidates = (byQuestion.get(questionKey) || []).filter(candidate => !used.has(candidate.key))
+    const fallback = candidates.length === 1 ? candidates[0] : undefined
     const selected = preferredMatches
       ? { task: preferred, key: preferredKey }
       : fallback

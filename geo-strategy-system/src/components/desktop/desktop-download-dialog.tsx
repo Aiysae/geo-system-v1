@@ -21,7 +21,7 @@ import {
   requestWebNotificationPermission,
   webNotificationPermission,
 } from "@/lib/desktop-runtime"
-import { DESKTOP_APP_VERSION, DESKTOP_DOWNLOADS } from "@/lib/desktop-downloads"
+import { DESKTOP_APP_VERSION, DESKTOP_DOWNLOADS, stableVersionFormat } from "@/lib/desktop-downloads"
 
 type DesktopDownloadDialogProps = {
   variant: "header" | "hero"
@@ -81,6 +81,7 @@ export default function DesktopDownloadDialog({ variant }: DesktopDownloadDialog
   const [nativeDesktop, setNativeDesktop] = useState(false)
   const [installing, setInstalling] = useState(false)
   const [installMessage, setInstallMessage] = useState("")
+  const [stableVersion, setStableVersion] = useState<string|null>(null)
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | "unsupported">("unsupported")
   const titleId = useId()
   const orderedDownloads = useMemo(() => {
@@ -119,6 +120,15 @@ export default function DesktopDownloadDialog({ variant }: DesktopDownloadDialog
       window.removeEventListener("keydown", handleKeyDown)
     }
   }, [open])
+
+  useEffect(()=>{
+    if(!open)return
+    const controller=new AbortController()
+    void fetch("/api/desktop/release",{signal:controller.signal,cache:"no-store"}).then(r=>r.ok?r.json():null).then(info=>{
+      if(!controller.signal.aborted)setStableVersion(typeof info?.version==="string"&&stableVersionFormat.test(info.version)?info.version:null)
+    }).catch(()=>{if(!controller.signal.aborted)setStableVersion(null)})
+    return ()=>controller.abort()
+  },[open])
 
   const openDialog = () => {
     setPlatform(detectedPlatform())
@@ -279,7 +289,7 @@ export default function DesktopDownloadDialog({ variant }: DesktopDownloadDialog
 
           <details className="group mt-4 overflow-hidden border-t border-[#C9DDF4]">
             <summary className="flex cursor-pointer list-none items-center justify-between gap-3 py-4 text-sm font-semibold text-[#294966] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1677FF]">
-              <span>原生内测安装包</span>
+              <span>{stableVersion?`原生正式安装包 · v${stableVersion}`:"原生内测安装包"}</span>
               <ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" />
             </summary>
             <div className="overflow-hidden rounded-lg border border-[#C9DDF4] bg-white">
@@ -289,7 +299,7 @@ export default function DesktopDownloadDialog({ variant }: DesktopDownloadDialog
                 return (
                   <a
                     key={download.platform}
-                    href={`/api/desktop/download/${download.platform}`}
+                    href={`/api/desktop/download/${download.platform}${stableVersion?"?channel=stable":""}`}
                     className={`group/download flex min-h-20 items-center gap-3 px-4 py-3 transition-colors hover:bg-[#EDF7FF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#1677FF] ${index > 0 ? "border-t border-[#DDEAF7]" : ""}`}
                   >
                     <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#E7F2FF] text-[#075BDB]">
@@ -297,7 +307,7 @@ export default function DesktopDownloadDialog({ variant }: DesktopDownloadDialog
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-[#102A43]">{download.label} 测试包</span>
+                        <span className="text-sm font-semibold text-[#102A43]">{download.label} {stableVersion?"正式版":"测试包"}</span>
                         {recommended ? <span className="rounded bg-[#EEF6FF] px-2 py-0.5 text-[10px] font-semibold text-[#3974AD]">当前设备</span> : null}
                       </span>
                       <span className="mt-0.5 block text-[11px] leading-5 text-slate-500">{download.detail}</span>
@@ -308,10 +318,10 @@ export default function DesktopDownloadDialog({ variant }: DesktopDownloadDialog
               })}
             </div>
 
-            <div className="mt-3 flex items-start gap-3 border-l-2 border-amber-400 bg-amber-50 px-3 py-3 text-xs leading-5 text-amber-900">
+            {!stableVersion&&<div className="mt-3 flex items-start gap-3 border-l-2 border-amber-400 bg-amber-50 px-3 py-3 text-xs leading-5 text-amber-900">
               <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
               <p>v{DESKTOP_APP_VERSION} 原生包尚未购买商业代码签名，系统可能要求手动放行。普通用户建议使用上方免费桌面应用。</p>
-            </div>
+            </div>}
           </details>
         </div>
       </section>

@@ -1,0 +1,37 @@
+# Install once after the wildcard certificate exists; use the existing Nginx and Next service.
+# Replace sites.example.com with PREMIUM_PLATFORM_DOMAIN.
+# Keep the main app, customer-domain and default-reject server blocks.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name *.sites.example.com;
+    location / { return 301 https://$host$request_uri; }
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name *.sites.example.com;
+    ssl_certificate /etc/letsencrypt/live/geo-platform-sites.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/geo-platform-sites.example.com/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    if ($ssl_server_name != $host) { return 421; }
+
+    client_max_body_size 32k;
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Geo-Custom-Site "";
+        proxy_set_header X-Geo-Custom-Host "";
+        proxy_cache off;
+        proxy_connect_timeout 10s;
+        proxy_send_timeout 90s;
+        proxy_read_timeout 90s;
+    }
+}

@@ -6,6 +6,9 @@
 #   sudo nginx -t && sudo systemctl reload nginx
 #   sudo certbot --nginx -d your-domain.com
 
+# Inside http {} (normal sites-enabled context). No URI, args, Referer, cookies or IP on OAuth callbacks.
+log_format geo_auth_callback '$time_iso8601 official-callback $status $body_bytes_sent $request_time';
+
 # HTTP → HTTPS
 server {
     listen 80;
@@ -14,6 +17,13 @@ server {
 
     location /.well-known/acme-challenge/ {
         root /var/www/certbot;
+    }
+
+    # Do not redirect a misconfigured cleartext callback, or copy its code into Location/logs.
+    location ~ ^/api/publishing-official/(?:callback|wechat/(?:callback|events))(?:/|$) {
+        access_log /var/log/nginx/geo-official-callback.log geo_auth_callback;
+        error_log /dev/null emerg;
+        return 400;
     }
 
     location / {
@@ -35,6 +45,26 @@ server {
 
     # Workspace and keyword-source uploads allow request bodies up to 25 MB.
     client_max_body_size 32m;
+
+    # This callback requires the state/code at the upstream, but not the user's GEO cookies.
+    # Nginx error diagnostics can echo the original request line: suppress only here.
+    location ~ ^/api/publishing-official/(?:callback|wechat/(?:callback|events))(?:/|$) {
+        access_log /var/log/nginx/geo-official-callback.log geo_auth_callback;
+        error_log /dev/null emerg;
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        proxy_set_header Referer "";
+        proxy_hide_header Referrer-Policy;
+        add_header Referrer-Policy no-referrer always;
+        proxy_cache off;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 40s;
+    }
 
     location / {
         proxy_pass http://127.0.0.1:3000;

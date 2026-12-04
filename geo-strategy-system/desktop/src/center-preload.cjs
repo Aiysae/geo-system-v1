@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld("shituDesktopCenter", Object.freeze({
   openDownload: id => ipcRenderer.invoke("desktop:center-open-download", id),
   cancelDownload: id => ipcRenderer.invoke("desktop:center-cancel-download", id),
   clearDownloads: () => ipcRenderer.invoke("desktop:center-clear-downloads"),
+  updateAction: action => ipcRenderer.invoke("desktop:center-update-action", action),
   checkForUpdates: () => ipcRenderer.invoke("desktop:center-check-updates"),
   retryApplication: () => ipcRenderer.invoke("desktop:center-retry-app"),
   onStateChanged: callback => subscribe("desktop:center-state-changed", callback),

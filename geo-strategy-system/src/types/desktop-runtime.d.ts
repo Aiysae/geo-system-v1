@@ -22,6 +22,7 @@ interface ShituDesktopBridge {
   openDesktopCenter(tab?: "downloads" | "network" | "settings" | "updates"): Promise<boolean>
   diagnoseNetwork(): Promise<Record<string, unknown>>
   retryApplication(): Promise<boolean>
+  openOfficialAuthorization?(url: string): Promise<boolean>
   onNavigate(callback: (url: string) => void): () => void
 }
 

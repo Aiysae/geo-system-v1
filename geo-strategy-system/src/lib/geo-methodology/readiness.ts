@@ -2,7 +2,7 @@ import { getGeoArticleFormat } from "@/lib/geo-methodology/article-formats"
 import { resolveGeoRecipeFormat } from "@/lib/geo-methodology/content-recipes"
 import {
   articleFormatForArticlePrompt,
-  methodologyForArticlePrompt,
+  resolveArticleMethodKey,
 } from "@/lib/geo-methodology/registry"
 import type {
   ArticleComparisonBrand,
@@ -56,14 +56,16 @@ function hasSourceLinkedAsset(knowledgeBase?: ClientKnowledgeBase): boolean {
 export function resolveArticleFormatKey(args: {
   promptKey: ArticlePromptKey
   selection?: ArticleMethodologySelection
+  coreQuestion?: string
+  primarySubject?: string
+  questionCategory?: string
+  questionIntent?: string
 }): Exclude<GeoArticleFormatKey, "auto"> {
-  const methodKey = args.selection?.mode === "manual" && args.selection.methodKey
-    ? args.selection.methodKey
-    : methodologyForArticlePrompt(args.promptKey)
+  const methodKey = resolveArticleMethodKey(args)
   return resolveGeoRecipeFormat({
     methodKey,
     requestedFormat: args.selection?.articleFormat,
-    promptFormat: articleFormatForArticlePrompt(args.promptKey),
+    promptFormat: args.selection?.routingVersion === "method-v1" ? undefined : articleFormatForArticlePrompt(args.promptKey),
   }).articleFormat
 }
 
@@ -71,6 +73,8 @@ export function evaluateArticleReadiness(args: {
   promptKey: ArticlePromptKey
   selection?: ArticleMethodologySelection
   coreQuestion?: string
+  questionCategory?: string
+  questionIntent?: string
   primarySubject?: string
   region?: string
   business?: string

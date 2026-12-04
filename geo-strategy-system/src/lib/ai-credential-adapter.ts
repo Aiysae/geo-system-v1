@@ -9,6 +9,7 @@ import { estimateAiCredentialQuota } from "@/lib/ai-credential-quota"
 import { observeAiUsage } from "@/lib/ai-usage"
 import {
   getAiCredentialPoolCapacity,
+  getAiCredentialPoolAvailability,
   getAiCredentialPoolSnapshot,
   hasAiCredentialCandidate,
   hasConfiguredAiCredential,
@@ -20,9 +21,12 @@ import {
 import { ADAPTERS } from "@/lib/llm"
 import { BaiduWebSearchError } from "@/lib/llm/baidu-ai-search"
 import { MoonshotWebSearchError } from "@/lib/llm/moonshot-web-search"
+import { DeepSeekWebSearchError } from "@/lib/llm/deepseek-web-search"
 import { YuanbaoWebSearchError } from "@/lib/llm/yuanbao-web-search"
 import { deepSeekSearchesOwnEngine } from "@/lib/llm/deepseek"
+import { getChatRuntimeSetting } from "@/lib/llm/runtime-config"
 import { assertStrictPenetrationBlindArgs } from "@/lib/llm/blind-request-audit"
+import { isDeepSeekQuestionSearchModel } from "@/lib/penetration/search-route"
 import type { ChatArgs } from "@/lib/llm/openai-compat"
 import type { ModelKey } from "@/types"
 import type {
@@ -66,14 +70,20 @@ async function usesAuditableExternalSearch(
   model: ModelKey,
   module: AiCredentialModule,
   args: Partial<ChatArgs>,
+  route: AdapterCredentialRoute,
 ): Promise<boolean> {
   if (!isStrictWebCall(module, args)) return false
   // DeepSeek searches with its own engine, or a borrowed Kimi or Baidu
   // account. Hunyuan searches through a Yuanbao search account once one is in
-  // the pool, and otherwise keeps TokenHub's built-in search. Kimi searches
-  // with its own endpoint on the same account.
+  // the pool, and otherwise keeps TokenHub's built-in search. Doubao, Kimi,
+  // and Qwen pair their own generation account with DeepSeek search.
+  if (isDeepSeekQuestionSearchModel(model)) return true
   if (model === "deepseek") return true
   if (model === "hunyuan") return hasExternalSearchCandidate(model, module)
+  if (model === "ernie") {
+    return route.extra?.penetrationSearchProvider === "moonshot"
+      || route.extra?.penetrationSearchProvider === "deepseek"
+  }
   return false
 }
 
@@ -92,26 +102,28 @@ const DETECTION_MODEL_PREFERENCE: Partial<Record<ModelKey, RegExp[]>> = {
 }
 
 /**
- * The strongest web-verified model that currently has a free, healthy account,
+ * The strongest verified model that currently has a free, healthy account,
  * so one detection run keeps using the flagship and only falls back to a
  * lighter model when no flagship account can serve.
  */
 async function detectionFlagshipModel(
   model: ModelKey,
   module: AiCredentialModule,
+  nativeWeb = true,
 ): Promise<string | undefined> {
   const patterns = DETECTION_MODEL_PREFERENCE[model]
   if (!patterns) return undefined
   const credentials = (await listAiCredentialRuntimes(model)).filter(credential => credential.enabled)
-  const verified = [...new Set(credentials.flatMap(credential => credential.verifiedWebModels
-    .filter(webModel => credential.allowedModels.includes(webModel))))]
+  const verified = [...new Set(credentials.flatMap(credential => nativeWeb
+    ? credential.verifiedWebModels.filter(webModel => credential.allowedModels.includes(webModel))
+    : credential.allowedModels))]
   for (const pattern of patterns) {
     for (const candidate of verified.filter(webModel => pattern.test(webModel)).sort().reverse()) {
       if (await hasAiCredentialCandidate({
         vendor: model,
         module,
         model: candidate,
-        requiredCapabilities: ["native_web", "auditable_sources"],
+        requiredCapabilities: nativeWeb ? ["native_web", "auditable_sources"] : ["chat"],
       })) return candidate
     }
   }
@@ -124,14 +136,22 @@ async function resolveAdapterCredentialRoute(
   args: Partial<ChatArgs>,
 ): Promise<AdapterCredentialRoute> {
   const strictWeb = isStrictWebCall(module, args)
-  const nativeWeb = strictWeb || requiresNativeWebCredential(model, args)
+  const deepseekQuestionSearch = strictWeb && isDeepSeekQuestionSearchModel(model)
+  const vendor = strictWeb ? strictCredentialVendor(model) : model
+  const config = strictWeb && model === "ernie"
+    ? await getChatRuntimeSetting("ernie", args)
+    : await getAiProviderRuntimeSetting(vendor)
+  const ernieSearchProvider = config.extra.penetrationSearchProvider
+  const ernieExternalSearch = strictWeb && model === "ernie"
+    && (ernieSearchProvider === "moonshot" || ernieSearchProvider === "deepseek")
+  const nativeWeb = !deepseekQuestionSearch
+    && ((strictWeb && !ernieExternalSearch) || requiresNativeWebCredential(model, args))
   // The strategy report's web research picks its model as question detection
   // does, a web-verified flagship first: the turbo model in the global setting
   // answered it empty without searching five times in six.
   const webResearch = module === "keywordStrategy" && requiresNativeWebCredential(model, args)
-  const strictNativeWeb = (strictWeb || webResearch) && model !== "kimi" && model !== "deepseek"
-  const vendor = strictWeb ? strictCredentialVendor(model) : model
-  const config = await getAiProviderRuntimeSetting(vendor)
+  const strictNativeWeb = (strictWeb || webResearch)
+    && model !== "kimi" && model !== "deepseek" && !ernieExternalSearch && !deepseekQuestionSearch
   let targetModel = String(args.preferredModel || "").trim() || config.model
   let selectionModel: string | undefined = targetModel
 
@@ -141,25 +161,27 @@ async function resolveAdapterCredentialRoute(
     targetModel = "deepseek-chat"
     selectionModel = undefined
   }
-  // Kimi accounts often allow only an older model than the global default;
-  // any account's own model can run the search, as on the DeepSeek path.
-  if (strictNativeWeb || (strictWeb && model === "kimi")) selectionModel = undefined
-  if (strictNativeWeb && !String(args.preferredModel || "").trim()) {
-    const flagship = await detectionFlagshipModel(model, module)
+  // External search needs only an account's verified generation model;
+  // it need not pass that vendor's native-search verification.
+  if (strictNativeWeb || deepseekQuestionSearch) selectionModel = undefined
+  if ((strictNativeWeb || deepseekQuestionSearch) && !String(args.preferredModel || "").trim()) {
+    const flagship = await detectionFlagshipModel(model, module, !deepseekQuestionSearch)
     if (flagship) {
       targetModel = flagship
       selectionModel = flagship
     }
   }
 
-  const requiredCapabilities: AiCredentialCapability[] = nativeWeb
-    ? model === "kimi" || model === "deepseek"
-      ? ["chat"]
-      : ["native_web", "auditable_sources"]
-    : args.jsonMode
-      ? ["json"]
-      : ["chat"]
-  const healthCapabilities = args.workloadClass === "long" && !nativeWeb
+  const requiredCapabilities: AiCredentialCapability[] = ernieExternalSearch || deepseekQuestionSearch
+    ? ["chat"]
+    : nativeWeb
+      ? model === "kimi" || model === "deepseek"
+        ? ["chat"]
+        : ["native_web", "auditable_sources"]
+      : args.jsonMode
+        ? ["json"]
+        : ["chat"]
+  const healthCapabilities = args.workloadClass === "long" && !nativeWeb && !ernieExternalSearch
     ? Array.from(new Set<AiCredentialCapability>([...requiredCapabilities, "long_text"]))
     : requiredCapabilities
 
@@ -171,8 +193,9 @@ async function resolveAdapterCredentialRoute(
     healthCapabilities,
     spreadAcrossCredentials: args.spreadAcrossCredentials === true
       || args.workloadClass === "long",
-    extra: strictWeb && (vendor === "qwen" || vendor === "ernie")
-      ? { enableSearch: true }
+    extra: strictWeb && vendor === "ernie"
+      ? { ...config.extra, enableSearch: true, penetrationSearchProvider: ernieExternalSearch ? ernieSearchProvider : "baidu" }
+      : strictWeb && vendor === "qwen" && !deepseekQuestionSearch ? { enableSearch: true }
       : vendor === "doubao"
         ? { botId: "" }
         : undefined,
@@ -240,9 +263,11 @@ function selectionRequest(
 // Search accounts a model searches through, in order of preference. DeepSeek
 // (only when set to borrow): Kimi's official search, then Baidu Qianfan
 // search when no Kimi account is free. Hunyuan: Yuanbao search, the App's own.
-type ExternalSearchVendor = "ernie" | "kimi" | "yuanbao_search"
-function externalSearchVendors(model: ModelKey): ExternalSearchVendor[] {
+type ExternalSearchVendor = "ernie" | "kimi" | "deepseek" | "yuanbao_search"
+function externalSearchVendors(model: ModelKey, route?: AdapterCredentialRoute): ExternalSearchVendor[] {
+  if (isDeepSeekQuestionSearchModel(model)) return ["deepseek"]
   if (model === "hunyuan") return ["yuanbao_search"]
+  if (model === "ernie") return route?.extra?.penetrationSearchProvider === "deepseek" ? ["deepseek"] : ["kimi"]
   // DeepSeek's own engine runs on the answering account; no search account.
   return deepSeekSearchesOwnEngine() ? [] : ["kimi", "ernie"]
 }
@@ -261,12 +286,12 @@ function externalSearchSelectionRequest(
       rateUnits: 0,
     }
   }
-  return vendor === "kimi"
+  return vendor === "kimi" || vendor === "deepseek"
     ? {
-        // Same account and key as Kimi's own detection, so search failures
+        // Same account and key as the vendor's own detection, so search failures
         // share its route health. Search has its own per-second cap and
         // spends none of the account's chat requests per minute.
-        vendor: "kimi",
+        vendor,
         module,
         requiredCapabilities: ["chat"],
         excludeCredentialIds,
@@ -280,8 +305,12 @@ function externalSearchSelectionRequest(
       }
 }
 
-async function hasExternalSearchCandidate(model: ModelKey, module: AiCredentialModule): Promise<boolean> {
-  const vendors = externalSearchVendors(model)
+async function hasExternalSearchCandidate(
+  model: ModelKey,
+  module: AiCredentialModule,
+  route?: AdapterCredentialRoute,
+): Promise<boolean> {
+  const vendors = externalSearchVendors(model, route)
   if (vendors.length === 0) return true
   const ready = await Promise.all(vendors.map(vendor =>
     hasAiCredentialCandidate(externalSearchSelectionRequest(module, undefined, vendor))))
@@ -295,8 +324,9 @@ async function hasExternalSearchCandidate(model: ModelKey, module: AiCredentialM
 async function activeExternalSearchVendor(
   model: ModelKey,
   module: AiCredentialModule,
+  route: AdapterCredentialRoute,
 ): Promise<ExternalSearchVendor | undefined> {
-  const vendors = externalSearchVendors(model)
+  const vendors = externalSearchVendors(model, route)
   for (const vendor of vendors) {
     if (await hasAiCredentialCandidate(externalSearchSelectionRequest(module, undefined, vendor))) return vendor
   }
@@ -305,7 +335,7 @@ async function activeExternalSearchVendor(
 
 /** The pool a capacity report is shared under: a borrowed search account, or the model's own. */
 function capacityVendor(model: ModelKey, searchVendor: ExternalSearchVendor | undefined): ModelKey {
-  return searchVendor === "kimi" || searchVendor === "ernie" ? searchVendor : model
+  return searchVendor === "kimi" || searchVendor === "ernie" || searchVendor === "deepseek" ? searchVendor : model
 }
 
 async function hasRouteCandidate(
@@ -335,10 +365,10 @@ export async function hasAdapterCredentialPoolCandidate(
   args: Partial<ChatArgs> = {},
 ): Promise<boolean> {
   const route = await resolveAdapterCredentialRoute(model, module, args)
-  if (await usesAuditableExternalSearch(model, module, args)) {
+  if (await usesAuditableExternalSearch(model, module, args, route)) {
     const [generationReady, searchReady] = await Promise.all([
-      hasAiCredentialCandidate(selectionRequest(route, module, undefined, null)),
-      hasExternalSearchCandidate(model, module),
+      hasAiCredentialCandidate(selectionRequest(route, module, undefined, model === "ernie" ? route.targetModel : null)),
+      hasExternalSearchCandidate(model, module, route),
     ])
     return generationReady && searchReady
   }
@@ -365,9 +395,11 @@ export async function getAdapterCredentialPoolCapacity(
   args: Partial<ChatArgs> = {},
 ): Promise<AdapterCredentialPoolCapacity> {
   const route = await resolveAdapterCredentialRoute(model, module, args)
-  if (await usesAuditableExternalSearch(model, module, args)) {
-    const searchVendor = await activeExternalSearchVendor(model, module)
-    const generationPool = await getAiCredentialPoolCapacity(selectionRequest(route, module, undefined, null))
+  if (await usesAuditableExternalSearch(model, module, args, route)) {
+    const searchVendor = await activeExternalSearchVendor(model, module, route)
+    const generationPool = await getAiCredentialPoolCapacity(selectionRequest(
+      route, module, undefined, model === "ernie" ? route.targetModel : null,
+    ))
     // Searching on the answering account adds no second pool.
     const searchPool = searchVendor
       ? await getAiCredentialPoolCapacity(externalSearchSelectionRequest(module, undefined, searchVendor))
@@ -415,9 +447,11 @@ export async function getAdapterCredentialPoolSnapshot(
   args: Partial<ChatArgs> = {},
 ): Promise<AdapterCredentialPoolSnapshot> {
   const route = await resolveAdapterCredentialRoute(model, module, args)
-  if (await usesAuditableExternalSearch(model, module, args)) {
-    const searchVendor = await activeExternalSearchVendor(model, module)
-    const generationPool = await getAiCredentialPoolSnapshot(selectionRequest(route, module, undefined, null))
+  if (await usesAuditableExternalSearch(model, module, args, route)) {
+    const searchVendor = await activeExternalSearchVendor(model, module, route)
+    const generationPool = await getAiCredentialPoolSnapshot(selectionRequest(
+      route, module, undefined, model === "ernie" ? route.targetModel : null,
+    ))
     const searchPool = searchVendor
       ? await getAiCredentialPoolSnapshot(externalSearchSelectionRequest(module, undefined, searchVendor))
       : generationPool
@@ -483,20 +517,27 @@ async function runAuditableExternalCredentialPoolChat(
   model: ModelKey,
   module: AiCredentialModule,
   args: ChatArgs,
+  route: AdapterCredentialRoute,
 ): Promise<string> {
-  const route = await resolveAdapterCredentialRoute(model, module, args)
   const label = ADAPTERS[model].label
-  // Prefer the configured model while an exact account is available, then
-  // widen failover to each relay account's verified model name.
-  let generationModel = route.selectionModel
-    && await hasAiCredentialCandidate(selectionRequest(route, module))
-    ? route.selectionModel
-    : undefined
+  // Ernie keeps its selected generation model when switching search engines.
+  // Other adapters may widen failover to each account's verified model name.
+  let generationModel = model === "ernie"
+    ? route.targetModel
+    : route.selectionModel && await hasAiCredentialCandidate(selectionRequest(route, module))
+      ? route.selectionModel
+      : undefined
   const [hasGenerationPool, hasSearchPool] = await Promise.all([
-    hasAiCredentialCandidate(selectionRequest(route, module, undefined, null)),
-    hasExternalSearchCandidate(model, module),
+    hasAiCredentialCandidate(selectionRequest(route, module, undefined, model === "ernie" ? route.targetModel : null)),
+    hasExternalSearchCandidate(model, module, route),
   ])
   if (!hasGenerationPool || !hasSearchPool) {
+    if (isDeepSeekQuestionSearchModel(model)) {
+      const availability = await getAiCredentialPoolAvailability(!hasGenerationPool
+        ? selectionRequest(route, module, undefined, null)
+        : externalSearchSelectionRequest(module, undefined, "deepseek"))
+      throw new Error(`${!hasGenerationPool ? `${label}生成账号` : "DeepSeek 搜索账号"}：${availability.message || "暂无已启用且通过验证的账号"}`)
+    }
     throw new Error(`${label} 严格联网账号池未配置完整或当前模型尚未通过验证`)
   }
 
@@ -534,7 +575,7 @@ async function runAuditableExternalCredentialPoolChat(
       // avoids occupying a scarce generation account while waiting on search.
       // DeepSeek's own engine needs no search account: it searches on the
       // generation account.
-      const searchVendors = externalSearchVendors(model)
+      const searchVendors = externalSearchVendors(model, route)
       let searchVendor: ExternalSearchVendor | undefined = searchVendors[0]
       for (const vendor of searchVendors) {
         const request = externalSearchSelectionRequest(module, excludedSearchIds, vendor)
@@ -567,6 +608,7 @@ async function runAuditableExternalCredentialPoolChat(
         leaseSeconds,
         signal: args.signal,
         ...quotaEstimate,
+        ...(isDeepSeekQuestionSearchModel(model) ? { rateUnits: 3 } : {}),
       })
       if (!generationLease) {
         if (!lastError || excludedGenerationIds.length === 0) {
@@ -575,21 +617,36 @@ async function runAuditableExternalCredentialPoolChat(
         break
       }
 
-      const selectedModel = resolveAiCredentialModel(
-        generationLease.credential,
-        generationModel || route.targetModel,
-        route.requiredCapabilities,
-      )
+      // An account outside the detection module keeps only its existing
+      // native-web model exception, even though this call uses chat generation.
+      const usesNativeModuleException = (model === "doubao" || model === "qwen")
+        && generationLease.credential.allowedModules.length > 0
+        && !generationLease.credential.allowedModules.includes(module)
+      const selectedModel = usesNativeModuleException
+        ? resolveRouteCredentialModel(
+            { ...route, targetModel: generationModel || route.targetModel, verifiedWebModelRequired: true },
+            generationLease.credential,
+            generationModel,
+          )
+        : resolveAiCredentialModel(
+            generationLease.credential,
+            generationModel || route.targetModel,
+            route.requiredCapabilities,
+          )
       if (!selectedModel) throw new Error(`${label} 可用账号未配置模型`)
       const searchModel = searchLease?.credential.allowedModels[0]
-        || (searchVendor === "kimi" ? "kimi-k2.6" : searchVendor === "yuanbao_search" ? "SearchPro" : "ernie-5.1")
-      const searchCapabilities: AiCredentialCapability[] = searchVendor === "kimi"
+        || (searchVendor === "kimi" ? "kimi-k2.6" : searchVendor === "deepseek" ? "deepseek-chat" : searchVendor === "yuanbao_search" ? "SearchPro" : "ernie-5.1")
+      // Search needs no chat model; match selection's route identity even if
+      // the DeepSeek account has no allowedModels entry.
+      const searchHealthModel = searchVendor === "deepseek" ? searchLease?.credential.allowedModels[0] : searchModel
+      const searchCapabilities: AiCredentialCapability[] = searchVendor === "kimi" || searchVendor === "deepseek"
         ? ["chat"]
         : ["native_web", "auditable_sources"]
       const startedAt = Date.now()
       try {
         const result = await ADAPTERS[model].chat({
           ...args,
+          penetrationSearchProvider: isDeepSeekQuestionSearchModel(model) ? "deepseek" : args.penetrationSearchProvider,
           runtimeOverride: {
             vendor: model,
             baseUrl: generationLease.credential.baseUrl,
@@ -597,6 +654,7 @@ async function runAuditableExternalCredentialPoolChat(
             apiKey: generationLease.credential.apiKey,
             model: selectedModel,
             timeout: args.timeoutSec,
+            extra: route.extra,
           },
           searchRuntimeOverride: searchLease && searchVendor
             ? {
@@ -619,7 +677,7 @@ async function runAuditableExternalCredentialPoolChat(
           }),
           searchLease && recordAiCredentialSuccess(searchLease.credential, latencyMs, {
             module,
-            model: searchModel,
+            model: searchHealthModel,
             requiredCapabilities: searchCapabilities,
           }),
         ])
@@ -629,12 +687,13 @@ async function runAuditableExternalCredentialPoolChat(
         if (searchLease && (
           error instanceof BaiduWebSearchError
           || error instanceof MoonshotWebSearchError
+          || error instanceof DeepSeekWebSearchError
           || error instanceof YuanbaoWebSearchError
         )) {
           excludedSearchIds.push(searchLease.credential.id)
           await recordAiCredentialFailure(searchLease.credential, error, {
             module,
-            model: searchModel,
+            model: searchHealthModel,
             requiredCapabilities: searchCapabilities,
           })
         } else {
@@ -645,7 +704,8 @@ async function runAuditableExternalCredentialPoolChat(
             requiredCapabilities: route.healthCapabilities,
           })
           if (
-            generationModel
+            model !== "ernie"
+            && generationModel
             && classifyAiCredentialFailure(error).scope !== "ignored"
             && !(await hasAiCredentialCandidate(selectionRequest(
               route,
@@ -681,10 +741,10 @@ export async function runAdapterCredentialPoolChat(
   args: ChatArgs,
 ): Promise<string> {
   if (module === "penetration") assertStrictPenetrationBlindArgs(args)
-  if (await usesAuditableExternalSearch(model, module, args)) {
-    return runAuditableExternalCredentialPoolChat(model, module, args)
-  }
   const route = await resolveAdapterCredentialRoute(model, module, args)
+  if (await usesAuditableExternalSearch(model, module, args, route)) {
+    return runAuditableExternalCredentialPoolChat(model, module, args, route)
+  }
   const hasPoolCandidate = await hasRouteCandidate(route, module)
   const hasPool = await hasConfiguredAiCredential(route.vendor, module)
   if (!hasPoolCandidate && !hasPool && !route.exactModelRequired) {

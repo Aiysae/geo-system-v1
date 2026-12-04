@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { JSDOM } from "jsdom"
 import React from "react"
 import { createRoot } from "react-dom/client"
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime"
 
 const { act } = React
 
@@ -101,6 +102,7 @@ const { default: ArticleBatchWorkspace } = await import("../src/components/artic
 
 const container = document.getElementById("root")!
 const root = createRoot(container)
+const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} }
 const validPayload = {
   promptKey: "thirdPartyObservation",
   modelProvider: "article",
@@ -121,13 +123,13 @@ const validPayload = {
 }
 
 function render(basePayload = validPayload) {
-  root.render(React.createElement(ArticleBatchWorkspace, {
+  root.render(React.createElement(AppRouterContext.Provider, { value: router }, React.createElement(ArticleBatchWorkspace, {
     clientId: "client_restart_test",
     promptTitle: "第三方检测",
     basePayload,
     keywordQuestions: [],
     perArticleCredits: 1,
-  }))
+  })))
 }
 
 async function waitFor(check: () => boolean, message: string) {

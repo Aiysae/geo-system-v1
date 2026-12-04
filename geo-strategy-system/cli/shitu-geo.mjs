@@ -161,6 +161,11 @@ function help() {
   knowledge get <importId> --client-id id [--team-id id]
 
 执行
+  penetration run|reanalyze|history-list|history-get|history-delete|share-list|share-create|share-delete|exclusions-update|rerun-decide --file payload.json [--dry-run]
+  difficulty run --file payload.json [--dry-run]
+  articles batch-retry|batch-restart --file payload.json [--dry-run]
+  video list|run|get|update|delete|image-run --file payload.json [--dry-run]
+  publishing local-read|local-run|local-asset-upload|local-asset-import --file payload.json [--dry-run]
   actions run <action> --file payload.json [--dry-run]
   penetration questions --file payload.json [--dry-run]
   automation get|save|status|run|cancel|delete --file payload.json [--dry-run]
@@ -177,12 +182,100 @@ function help() {
   publishing plan-get|plan-recommend|plan-create|plan-activate|plan-delete --file payload.json [--dry-run]
   publishing tasks-list|tasks-claim|task-complete|task-fail --file payload.json [--dry-run]
   knowledge import|commit --file payload.json [--dry-run]
+  video download <itemId> --asset-id <assetId> --out image.png
+  image-text download <itemId> --version <version> --out image-text.zip
+  image-text list|run|get|update|cancel|retry|image-run|render|publish --file payload.json [--dry-run]
+  premium balance --file payload.json [--dry-run]
+  site get|builder-get|builder-prepare|builder-generate|builder-edit|builder-publish --file payload.json [--dry-run]
+  site article-create|article-generate|article-manage|deployment-get|deployment-run --file payload.json [--dry-run]
+  media catalog|orders|order-get|order-create|order-accept|receipt-record --file payload.json [--dry-run]
+  publishing production-list|production-import --file payload.json [--dry-run]
+  workflow preview|create|list|get|pause|resume|cancel --file payload.json [--dry-run]
   capabilities
 
 所有命令均支持 --json、--base-url 和 --token；生产环境更建议使用 SHITU_GEO_TOKEN。`
 }
 
 const ACTION_COMMANDS = new Map([
+  ["workflow:preview", "workflow.preview"],
+  ["workflow:create", "workflow.create"],
+  ["workflow:list", "workflow.list"],
+  ["workflow:get", "workflow.get"],
+  ["workflow:pause", "workflow.pause"],
+  ["workflow:resume", "workflow.resume"],
+  ["workflow:cancel", "workflow.cancel"],
+  ["brand:vocabulary-list", "brand.vocabulary.list"],
+  ["brand:vocabulary-import", "brand.vocabulary.import"],
+  ["brand:vocabulary-export", "brand.vocabulary.export"],
+  ["office:list", "office.list"],
+  ["office:card-save", "office.card.save"],
+  ["office:presentation-create", "office.presentation.create"],
+  ["office:meeting-create", "office.meeting.create"],
+  ["office:job-get", "office.job.get"],
+  ["office:file-download", "office.file.download"],
+  ["office:file-delete", "office.file.delete"],
+  ["site:domain-bind", "site.domain.bind"],
+  ["site:domain-verify", "site.domain.verify"],
+  ["site:domain-remove", "site.domain.remove"],
+  ["site:lead-update", "site.lead.update"],
+  ["site:satellites-list", "site.satellites.list"],
+  ["site:satellites-sync", "site.satellites.sync"],
+  ["site:images-match", "site.images.match"],
+  ["site:settings-get", "site.settings.get"],
+  ["site:settings-save", "site.settings.save"],
+  ["image-text:list", "image-text.list"],
+  ["image-text:run", "image-text.run"],
+  ["image-text:get", "image-text.get"],
+  ["image-text:update", "image-text.update"],
+  ["image-text:cancel", "image-text.cancel"],
+  ["image-text:retry", "image-text.retry"],
+  ["image-text:image-run", "image-text.image.run"],
+  ["image-text:render", "image-text.render"],
+  ["image-text:publish", "image-text.publish"],
+  ["premium:balance", "premium.balance.get"],
+  ["site:get", "site.get"],
+  ["site:builder-get", "site.builder.get"],
+  ["site:builder-prepare", "site.builder.prepare"],
+  ["site:builder-generate", "site.builder.generate"],
+  ["site:builder-edit", "site.builder.edit"],
+  ["site:builder-publish", "site.builder.publish"],
+  ["site:article-create", "site.article.create"],
+  ["site:article-generate", "site.article.generate"],
+  ["site:article-manage", "site.article.manage"],
+  ["site:deployment-get", "site.deployment.get"],
+  ["site:deployment-run", "site.deployment.run"],
+  ["media:catalog", "media.catalog.list"],
+  ["media:orders", "media.order.list"],
+  ["media:order-get", "media.order.get"],
+  ["media:order-create", "media.order.create"],
+  ["media:order-accept", "media.order.accept"],
+  ["media:receipt-record", "media.receipt.record"],
+  ["publishing:production-list", "publishing.production.list"],
+  ["publishing:production-import", "publishing.production.import"],
+  ["penetration:run", "penetration.run"],
+  ["penetration:reanalyze", "penetration.brands.reanalyze"],
+  ["difficulty:run", "difficulty.run"],
+  ["penetration:history-list", "penetration.history.list"],
+  ["penetration:history-get", "penetration.history.get"],
+  ["penetration:history-delete", "penetration.history.delete"],
+  ["penetration:share-list", "penetration.share.list"],
+  ["penetration:share-create", "penetration.share.create"],
+  ["penetration:share-delete", "penetration.share.delete"],
+  ["penetration:exclusions-update", "penetration.exclusions.update"],
+  ["penetration:rerun-decide", "penetration.rerun.decide"],
+  ["articles:batch-retry", "article.batch.retry"],
+  ["articles:batch-restart", "article.batch.restart"],
+  ["video:list", "video.list"],
+  ["video:run", "video.run"],
+  ["video:get", "video.get"],
+  ["video:update", "video.update"],
+  ["video:delete", "video.delete"],
+  ["video:image-run", "video.image.run"],
+  ["publishing:local-read", "publishing.local.read"],
+  ["publishing:local-run", "publishing.local.run"],
+  ["publishing:local-asset-upload", "publishing.local.asset.upload"],
+  ["publishing:local-asset-import", "publishing.local.asset.import"],
+
   ["research:run", "research.run"],
   ["research:compare", "research.compare"],
   ["diagnosis:run", "diagnosis.run"],
@@ -409,6 +502,20 @@ async function main() {
     const query = queryString({ clientId: flags.clientId, teamId: flags.teamId })
     const result = await apiRequest(`/knowledge/imports/${encodeURIComponent(id)}${query}`, { flags })
     return print(result.data, flags)
+  }
+  if (group === "video" && command === "download" && id) {
+    if (!flags.assetId) throw new Error("请提供 --asset-id")
+    const target = path.resolve(String(flags.out || `${flags.assetId}.png`))
+    const result = await apiRequest(`/videos/${encodeURIComponent(id)}/assets/${encodeURIComponent(flags.assetId)}`, { flags, binary: true, accept: "image/*" })
+    await fs.writeFile(target, result.data)
+    return print(target, flags)
+  }
+  if (group === "image-text" && command === "download" && id) {
+    if (!/^[1-9]\d{0,9}$/.test(String(flags.version || ""))) throw new Error("请提供当前图文版本 --version")
+    const target = path.resolve(String(flags.out || `${id}.zip`))
+    const result = await apiRequest(`/image-text/${encodeURIComponent(id)}/download${queryString({ version: flags.version })}`, { flags, binary: true, accept: "application/zip" })
+    await fs.writeFile(target, result.data)
+    return print(target, flags)
   }
   if (group === "actions" && command === "run" && id) {
     return runAction(id, flags)

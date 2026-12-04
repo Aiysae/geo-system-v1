@@ -15,6 +15,7 @@ import type {
   KnowledgeImportFileRecord,
 } from "@/types/knowledge-import"
 import { normalizeClientKnowledgeBase } from "@/lib/client-knowledge-base"
+import { AUDIENCE_ASSET_TITLE } from "@/lib/audience-personas"
 
 const ASSET_KINDS = new Set<GeoKnowledgeAssetKind>([
   "identity", "product", "service", "advantage", "credential", "report", "case",
@@ -97,6 +98,10 @@ function extractedAssets(profile: ExtractedProfile): ExtractedKnowledgeAsset[] {
     append("competitor", itemTexts(profile.competitors), "竞争主体")
     append("boundary", itemTexts(profile.weaknesses), "适用边界")
     append("other", itemTexts(profile.pain_points), "用户痛点")
+  }
+  const audience = clean(profile.audience, 12_000)
+  if (audience && !direct.some(asset => asset.title === AUDIENCE_ASSET_TITLE && normalized(asset.content) === normalized(audience))) {
+    append("other", [audience], AUDIENCE_ASSET_TITLE)
   }
   return [...direct, ...fallback]
 }

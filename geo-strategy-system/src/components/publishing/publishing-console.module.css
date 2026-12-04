@@ -35,6 +35,9 @@
   font-size: 16px;
   font-weight: 650;
 }
+.page h1 {
+  font-weight: 500;
+}
 .page h3 {
   font-size: 14px;
   font-weight: 600;
@@ -167,18 +170,6 @@
   font-size: 12px;
   line-height: 1.8;
   margin: 15px 0 !important;
-}
-.dot,
-.offDot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  background: var(--success);
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-.offDot {
-  background: var(--faint);
 }
 /* Same white header card as the module dashboards. */
 .pageHead {
@@ -507,16 +498,6 @@
   height: 100%;
   object-fit: contain;
   border-radius: inherit;
-}
-.platformMark .demoMark {
-  position: absolute;
-  right: -3px;
-  bottom: -2px;
-  padding: 2px;
-  border-radius: 3px;
-  background: var(--accent);
-  color: #fff;
-  font-size: 9px;
 }
 .smallMark {
   width: 20px;
@@ -1987,3 +1968,33 @@
 .platformFields input,
 .platformFields select { width: 100%; padding: 7px; border: 1px solid var(--line); border-radius: 6px; background: white; }
 @media (max-width: 900px) { .variantRow { grid-template-columns: 1fr; } }
+
+.records .recordAction {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 5px 10px;
+  border: 1px solid #b7d2ee;
+  border-radius: 6px;
+  background: #f0f6ff;
+  color: #174f91;
+  font-weight: 650;
+}
+.records .recordAction:hover { background: #dfedff; }
+.records .taskTitle { display: block; overflow-wrap: anywhere; }
+
+@media (max-width: 767px) {
+  .records .tableWrap { overflow: visible; }
+  .records table, .records tbody { display: block; width: 100%; min-width: 0; }
+  .records thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .records tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; padding: 15px 12px; border-bottom: 1px solid var(--line); }
+  .records tbody td { display: block; min-width: 0; max-width: none; padding: 0; border: 0; font-size: 13px; white-space: normal; overflow-wrap: anywhere; }
+  .records tbody td::before { display: block; content: attr(data-label); margin-bottom: 4px; color: var(--text-2); font-size: 12px; }
+  .records tbody td:first-child, .records tbody td:nth-child(5), .records tbody td:last-child { grid-column: 1 / -1; }
+  .records tbody td:first-child::before, .records tbody td:last-child::before { display: none; }
+  .records .taskTitle { font-size: 16px; line-height: 1.45; white-space: normal; }
+  .records .actions { justify-content: flex-start; flex-wrap: wrap; }
+  .records .recordAction, .records .textButton { min-height: 44px; }
+}
+
+.page h2.legacyHeading { margin: 0 0 12px; }

@@ -14,6 +14,11 @@ import { resolveWorkspaceAccess } from "@/lib/client-accounts"
 import { listAccessibleTeamClientShares } from "@/lib/team-store"
 import { listWorkspaceClientSummaries } from "@/lib/workspace-store"
 import { requireOperationAccess, resolveOperationAccess } from "@/lib/team-access"
+import { kv } from "@/lib/kv"
+import { ImageTextError, requireImageTextAccess } from "@/lib/image-text/access"
+import { imageTextAsset } from "@/lib/image-text/assets"
+import { imageTextLock } from "@/lib/image-text/store"
+import { getAgentInvocationContext } from "@/lib/agent/actor-context"
 import { publishingService } from "@/lib/local-publishing/service"
 import type { PublishingArticle, PublishingAsset, PublishingSource } from "@/lib/local-publishing/types"
 import type { ContentProductionRun } from "@/types/content-production"
@@ -86,11 +91,12 @@ export async function listProductionImportSources(userId: string, query: { clien
       listContentProductionRuns(access.dataOwnerUserId, query.clientId, { limit: 30 }),
     ])
     // Individual batch authorization also accounts for a revoked team share.
-    const visible = await Promise.all(batches.map(async batch => {
+    const scoped = Boolean(getAgentInvocationContext())
+    const visible = await Promise.all(batches.filter(batch => !scoped || batch.teamId === access.teamId).map(async batch => {
       const access = await resolveOperationAccess({ userId, clientId: batch.clientId, teamId: batch.teamId, module: "article", action: "view" })
       return access.ok ? batchSummary(batch) : null
     }))
-    return { batches: visible.filter(batch => batch !== null), runs: runs.map(runSummary) }
+    return { batches: visible.filter(batch => batch !== null), runs: runs.filter(run => !scoped || run.teamId === access.teamId).map(runSummary) }
   }
   const workspace = await resolveWorkspaceAccess(userId)
   if (!workspace.ok) throw new Error(workspace.message)
@@ -124,6 +130,69 @@ async function importGeoAsset(userId: string, sourceOwnerId: string, assetId: st
   } finally {
     await rm(incoming, { force: true }).catch(() => {})
   }
+}
+
+async function importImageTextAsset(userId: string, sourceOwnerId: string, assetId: string): Promise<string> {
+  const identity = sourceHash([userId, sourceOwnerId, assetId])
+  const key = `geo:image-text:publishing-asset:${identity}`
+  const release = await imageTextLock(identity, "publish-asset", 180)
+  try {
+    const existing = await kv.get<string>(key)
+    if (existing) {
+      try {
+        await publishingService().request(userId, "asset.path", { id: existing })
+        return existing
+      } catch { /* A rebuilt local library needs a fresh copy of this private asset. */ }
+    }
+    const asset = await importGeoAsset(userId, sourceOwnerId, assetId)
+    await kv.set(key, asset.id, { ex: 60 * 60 * 24 * 365 })
+    return asset.id
+  } finally { await release() }
+}
+
+/** Import a completed snapshot only; creating a platform task remains a separate user action. */
+export async function importImageTextForPublishing(userId: string, itemId: string, version: unknown) {
+  if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
+    throw new ImageTextError("请选择有效的图文版本")
+  }
+  // Reuse the image-text export permission, including shared-client ownership checks.
+  await requireImageTextAccess(itemId, userId, "export")
+  const release = await imageTextLock(sourceHash([userId, itemId]), "publish", 180)
+  try {
+    const { item } = await requireImageTextAccess(itemId, userId, "export")
+    if (item.version !== version) throw new ImageTextError("图文已有新修改，请刷新后再去发布", 409)
+    const document = item.document
+    if (!document || item.renderedVersion !== version || !document.pages.length || document.pages.some(page => !page.renderedAssetId)) {
+      throw new ImageTextError("请先完成当前版本的图文排版，再去发布", 409)
+    }
+    if (!document.title.trim() || document.title.length > 200) throw new ImageTextError("发布标题需要填写且不超过 200 字")
+    if (document.tags.length > 10 || document.tags.some(tag => tag.length > 40)) throw new ImageTextError("发布标签最多 10 个，每个不超过 40 字")
+    const sourceAssetIds = document.pages.map(page => page.renderedAssetId!)
+    if (new Set(sourceAssetIds).size !== sourceAssetIds.length) throw new ImageTextError("图文页面成品重复，请重新排版后发布", 409)
+    const coverSourceId = document.pages.find(page => page.id === document.coverPageId)?.renderedAssetId
+    if (!coverSourceId) throw new ImageTextError("请选择当前图文中的封面页面", 409)
+    const source: PublishingSource = {
+      kind: "production", id: `production:imageText:${item.id}`, version: String(version),
+      name: document.title, clientId: item.clientId, itemId: item.id, variant: "imageText",
+    }
+    let result = await publishingService().request(userId, "article.import.lookup", { source }) as ProductionImportResult | null
+    if (!result) {
+      // Validate every page before copying; the generic media store may also contain other clients' images.
+      for (const id of sourceAssetIds) await imageTextAsset(item.dataOwnerUserId, item.clientId, id)
+      const imported = new Map<string, string>()
+      for (const id of sourceAssetIds) imported.set(id, await importImageTextAsset(userId, item.dataOwnerUserId, id))
+      result = await publishingService().request(userId, "article.import", {
+        title: document.title, markdown: document.caption, source,
+        metadata: { contentType: "imageText", tags: document.tags, original: false,
+          assetIds: sourceAssetIds.map(id => imported.get(id)!), coverAssetId: imported.get(coverSourceId)! },
+      }) as ProductionImportResult
+    }
+    const query = new URLSearchParams({ article: result.article.id, tab: "tasks", compose: "1", clientId: item.clientId })
+    if (item.teamId) query.set("teamId", item.teamId)
+    const url = `/publishing?${query}`
+    return { ...result, articleId: result.article.id, articleIds: [result.article.id],
+      reused: result.status === "existing" ? 1 : 0, url, publishUrl: url }
+  } finally { await release() }
 }
 
 async function importOne(userId: string, input: {
@@ -190,7 +259,9 @@ async function importBatchItems(userId: string, batch: StoredArticleBatch, selec
 
 export async function importProductionArticles(userId: string, raw: Record<string, unknown>) {
   const results: ProductionImportResult[] = [], warnings: string[] = []
-  if (raw.kind === "current") {
+  if (raw.kind === "imageText") {
+    results.push(await importImageTextForPublishing(userId, requiredText(raw.itemId, "图文标识", 200), raw.version))
+  } else if (raw.kind === "current") {
     const clientId = requiredText(raw.clientId, "客户标识", 200)
     await requireOperationAccess({ userId, clientId, teamId: optionalText(raw.teamId, 200), module: "article", action: "export" })
     const title = optionalText(raw.title, 200) || "文章"

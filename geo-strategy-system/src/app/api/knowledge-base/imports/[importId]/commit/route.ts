@@ -94,11 +94,16 @@ export async function POST(
     })
     const record = await getWorkspaceKnowledgeImport(importId, access.dataOwnerUserId, clientId)
     if (!record) return noStore(NextResponse.json({ error: "导入记录不存在" }, { status: 404 }))
-    if (record.status !== "review" && record.status !== "completed") {
+    if (record.status !== "review" && record.status !== "completed" && record.status !== "committing") {
       return noStore(NextResponse.json({ error: "资料尚未完成提炼，暂时不能入库" }, { status: 409 }))
     }
     const body = await request.json().catch(() => ({})) as { candidates?: unknown }
     const candidates = applyEdits(record.candidates, body.candidates)
+    // A crash can leave the material committed while its import record still holds the previous selection.
+    // Only the original review can resume this write; the lease below excludes any live writer.
+    if (record.status === "committing" && JSON.stringify(candidates) !== JSON.stringify(record.candidates)) {
+      return noStore(NextResponse.json({ error: "资料正在入库，请按原先确认的内容重试" }, { status: 409 }))
+    }
     const selected = candidates.filter(candidate => candidate.selected && candidate.title && candidate.content)
     if (selected.length === 0) {
       return noStore(NextResponse.json({ error: "请至少勾选一条完整的候选资料" }, { status: 400 }))
@@ -165,9 +170,10 @@ export async function POST(
       skippedCount,
     }))
   } catch (error) {
-    if (recordId) {
+    if (recordId && commitLeaseToken) {
       await patchKnowledgeImportRecord(recordId, current => {
-        if (current.status === "committing") current.status = "review"
+        if (current.status !== "committing") return
+        current.status = "review"
         current.stage = "入库未完成，请检查后重试"
         current.error = error instanceof Error ? error.message : "资料入库失败"
       }).catch(() => undefined)

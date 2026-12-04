@@ -397,3 +397,18 @@ export function buildResearchAudit(input: {
     sources: normalizeKeywordResearchSources(input.event?.sources),
   }
 }
+
+export function deriveCoreKeywords(strategy: GeoStrategyPlan): string[] {
+  const keywords = new Set<string>()
+  for (const term of strategy.profile?.terms || []) {
+    const t = term.trim()
+    if (t) keywords.add(t)
+  }
+  const brand = strategy.profile?.brand_or_product?.trim()
+  if (brand) keywords.add(brand)
+  for (const kw of strategy.keyword_strategy?.core_keywords || []) {
+    const k = kw.keyword?.trim()
+    if (k) keywords.add(k)
+  }
+  return Array.from(keywords)
+}

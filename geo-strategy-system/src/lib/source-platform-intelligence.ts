@@ -8,6 +8,7 @@ import type {
   SourcePlatformSnapshot,
 } from "@/types/geo-strategy"
 import {
+  normalizedSourceUrl as normalizedWebUrl,
   buildPenetrationQuestionSamples,
   computePenetrationSourceDiversity,
 } from "@/lib/penetration/sample-design"
@@ -38,22 +39,6 @@ const SOURCE_PLATFORM_CATEGORIES = new Set<SourcePlatformCategory>([
   "brand_official",
   "other",
 ])
-
-function normalizedWebUrl(rawUrl: string): string | null {
-  try {
-    const parsed = new URL(rawUrl)
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null
-    parsed.hash = ""
-    for (const key of [...parsed.searchParams.keys()]) {
-      if (/^(utm_.+|spm|from|from_source|share_token|track)$/i.test(key)) {
-        parsed.searchParams.delete(key)
-      }
-    }
-    return parsed.toString()
-  } catch {
-    return null
-  }
-}
 
 function websiteDomain(website?: string): string {
   if (!website?.trim()) return ""

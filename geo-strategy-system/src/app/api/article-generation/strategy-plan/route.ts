@@ -125,6 +125,7 @@ export async function POST(req: NextRequest) {
         matchedAdvantage: resolveQuestionAdvantage(question, advantages),
         subIntent: questionMethodology.subIntent,
         queryStyle: questionMethodology.queryStyle,
+        methodKey: methodology.mode === "manual" ? methodology.methodKey : undefined,
         methodologyCandidates: methodology.mode === "manual" && methodology.methodKey
           ? [methodology.methodKey, ...questionMethodology.methodologyCandidates]
           : questionMethodology.methodologyCandidates,
@@ -174,6 +175,7 @@ export async function POST(req: NextRequest) {
         matchedAdvantage: material.matchedAdvantage,
         subIntent: questionMethodology.subIntent,
         queryStyle: questionMethodology.queryStyle,
+        methodKey: methodology.mode === "manual" ? methodology.methodKey : undefined,
         methodologyCandidates: methodology.mode === "manual" && methodology.methodKey
           ? [methodology.methodKey, ...questionMethodology.methodologyCandidates]
           : questionMethodology.methodologyCandidates,
@@ -217,6 +219,8 @@ export async function POST(req: NextRequest) {
       const videoTasks = tasks.map(task => ({
         ...task,
         promptKey: BRAND_VIDEO_SCRIPT_PROMPT_KEY,
+        methodKey: "problemSolution" as const,
+        outputKind: "videoScript" as const,
         promptTitle: prompt?.title || "品牌短视频 · 单问题文案",
         methodologyCandidates: [
           "problemSolution" as const,

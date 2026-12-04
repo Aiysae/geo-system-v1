@@ -38,6 +38,7 @@ export async function GET(
       promptTitle: item.promptTitle,
       model: authorized.batch.model,
       generatedAt: item.generatedAt,
+      audiencePersonaId: item.lineage?.audiencePersonaId,
     }, { headers: { "Cache-Control": "no-store" } })
   } catch (error) {
     return NextResponse.json(

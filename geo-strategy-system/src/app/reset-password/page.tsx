@@ -19,7 +19,7 @@ export default async function ResetPasswordPage({
           <PasswordResetConfirmForm token={token} />
         ) : (
           <div className="w-full max-w-md rounded-2xl bg-white px-7 py-8 text-center shadow-xl ring-1 ring-slate-200">
-            <h1 className="text-lg font-bold text-slate-900">重置链接无效</h1>
+            <h1 className="geo-display-title text-lg font-bold text-slate-900">重置链接无效</h1>
             <p className="mt-2 text-sm leading-6 text-slate-500">
               请重新提交密码重置申请，或联系管理员获取新的重置链接。
             </p>

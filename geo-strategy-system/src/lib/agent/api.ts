@@ -1,3 +1,4 @@
+import { shanghaiDateOnly as shanghaiDay } from "@/lib/penetration/automation-time"
 import "server-only"
 
 import { createHash, randomUUID } from "node:crypto"
@@ -14,7 +15,9 @@ import {
   reserveRateLimit,
 } from "@/lib/rate-limit"
 import { kv } from "@/lib/kv"
+import { isOperationAccessError } from "@/lib/team-access"
 import type {
+  AgentActionContext,
   AgentApiErrorBody,
   AgentApiSuccess,
   AgentAuthContext,
@@ -163,7 +166,7 @@ export async function requireAgentAuth(
 }
 
 export function assertAgentClientGrant(
-  auth: AgentAuthContext,
+  auth: AgentActionContext,
   clientId: string,
   teamId?: string,
 ): void {
@@ -174,15 +177,6 @@ export function assertAgentClientGrant(
     status: 403,
     details: { clientId, teamId },
   })
-}
-
-function shanghaiDay(): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date())
 }
 
 export async function reserveAgentCreditBudget(
@@ -315,7 +309,7 @@ function inferredError(error: unknown): AgentApiError {
     return new AgentApiError({ code: "INVALID_JSON", message: "请求正文不是有效的 JSON", status: 400 })
   }
   const message = error instanceof Error ? error.message : "Agent 请求处理失败"
-  if (/权限|无权|只读|VIP/.test(message)) {
+  if (isOperationAccessError(error) || /VIP/.test(message)) {
     return new AgentApiError({ code: "PERMISSION_DENIED", message, status: 403 })
   }
   if (/无效|缺失|不能为空|至少|最多|必须|不一致/.test(message)) {

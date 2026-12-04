@@ -168,6 +168,14 @@ async function runTask(job: Job<DurableTaskPayload>): Promise<TaskWorkerOutcome>
     const { runPenetrationJobFromWorker } = await import("@/lib/penetration/jobs")
     return runPenetrationJobFromWorker(sourceJobId)
   }
+  if (source === "workspaceAssistant") {
+    const { advanceConversation } = await import("@/lib/workspace-assistant/runner")
+    return advanceConversation(sourceJobId)
+  }
+  if (source === "geoWorkflow") {
+    const { runWorkflowFromWorker } = await import("@/lib/geo-workflow/service")
+    return runWorkflowFromWorker(sourceJobId)
+  }
   if (source === "difficulty") {
     const { runDifficultyJobFromWorker } = await import("@/lib/difficulty/jobs")
     return runDifficultyJobFromWorker(sourceJobId)
@@ -234,8 +242,15 @@ async function processTask(job: Job<DurableTaskPayload>): Promise<void> {
     const outcome = await runTask(job)
     await releaseDurableTaskDispatch(source, sourceJobId, dispatchToken)
     if (outcome.requeue) {
+      let delayMs = Math.max(0, Math.floor(outcome.delayMs || 0))
+      // A user can resume a mandate while this dispatch still owns the queue
+      // claim. Re-read after releasing it so the old deadline timer cannot win.
+      if (source === "geoWorkflow" && delayMs > 0) {
+        const run = await (await import("@/lib/geo-workflow/store")).getStoredWorkflow(sourceJobId)
+        if (run?.mandate && run.status === "queued") delayMs = 0
+      }
       await enqueueDurableTask(source, sourceJobId, {
-        delayMs: Math.max(0, Math.floor(outcome.delayMs || 0)),
+        delayMs,
       })
     }
     console.info(
@@ -306,6 +321,8 @@ const workers = workerDefinitions.map(definition =>
 
 async function recoverPendingTasks(): Promise<void> {
   const recoveries: Array<[string, () => Promise<unknown>]> = [
+    ["workspace-assistant", async () => (await import("@/lib/workspace-assistant/runner")).resumeAssistantConversations()],
+    ["geo-workflows", async () => (await import("@/lib/geo-workflow/service")).resumePendingGeoWorkflows()],
     ["penetration", async () => (await import("@/lib/penetration/jobs")).resumePendingPenetrationJobs()],
     ["difficulty", async () => (await import("@/lib/difficulty/jobs")).resumePendingDifficultyJobs()],
     ["background", async () => (await import("@/lib/background-jobs")).resumePendingBackgroundJobs()],
@@ -365,6 +382,7 @@ async function startWorker(): Promise<void> {
     clientFeedbackAutomationWorker.waitUntilReady(),
   ])
   startWorkerHeartbeat()
+  if (process.env.DATABASE_URL) startSiteWork()
   await recoverPendingTasks()
   await Promise.all(runPromises)
 }
@@ -375,9 +393,31 @@ void startWorker().catch(error => {
 })
 
 let closing = false
+let siteTimer: ReturnType<typeof setInterval> | undefined
+function startSiteWork() {
+  let busy = false
+  const scan = async () => {
+    if (busy || closing) return
+    busy = true
+    try {
+      const results=await Promise.allSettled([
+        import("@/lib/premium-site/articles").then(m=>m.runDueSiteWork()),
+        import("@/lib/premium-site/builder").then(m=>m.recoverStaleSiteBuilds()),
+        import("@/lib/premium-site/deployment").then(m=>m.reconcilePendingSiteDeployments()),
+        import("@/lib/premium-card/maintenance").then(m=>m.runEmployeeMaintenance()),
+      ])
+      results.forEach((r,i)=>{if(r.status==="rejected")console.error("[geo-worker] premium recovery",i,r.reason instanceof Error?r.reason.name:"error")})
+    }
+    finally { busy = false }
+  }
+  void scan()
+  siteTimer = setInterval(() => { void scan() },60_000)
+  siteTimer.unref()
+}
 async function shutdown(signal: string): Promise<void> {
   if (closing) return
   closing = true
+  clearInterval(siteTimer)
   console.info("[geo-worker] shutting down", signal)
   const forceTimer = setTimeout(() => {
     console.error("[geo-worker] graceful shutdown timed out")

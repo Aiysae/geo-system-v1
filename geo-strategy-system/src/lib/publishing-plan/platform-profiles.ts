@@ -148,6 +148,10 @@ function sourceText(config: Pick<PublishingPlatformConfig, "platformKey" | "plat
   return `${config.platformKey} ${config.platformName}`.normalize("NFKC")
 }
 
+export function articlePlatformLabel(platform: string): string {
+  return resolvePublishingPlatformProfile({ platformKey: platform, platformName: platform, contentType: "article" }).label
+}
+
 export function resolvePublishingPlatformProfile(
   config: Pick<PublishingPlatformConfig, "platformKey" | "platformName" | "contentType">,
 ): PublishingPlatformProfile {

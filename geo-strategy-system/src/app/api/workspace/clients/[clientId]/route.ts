@@ -2,12 +2,15 @@ import { NextRequest, NextResponse } from "next/server"
 import {
   CLIENT_ACCOUNT_ALLOWED_PATCH_FIELDS,
   resolveWorkspaceAccess,
+  type ClientAccountLink,
 } from "@/lib/client-accounts"
+import { filterClientWorkspacePenetration } from "@/lib/penetration/history-access"
 import { requireOperationAccess } from "@/lib/team-access"
 import { hasTeamPermission } from "@/lib/team-permissions"
 import { workspacePermissionRequirements } from "@/lib/team-workspace-permissions"
 import { requireUserId } from "@/lib/with-credits"
 import {
+  SignedWorkspaceError,
   WorkspaceConflictError,
   deleteWorkspaceClient,
   getWorkspaceClientSections,
@@ -60,8 +63,15 @@ export async function GET(
         .map(item => item.trim())
         .filter(Boolean),
     )
+    const access = await resolveWorkspaceAccess(auth.userId, clientId)
+    if (!access.ok) {
+      return noStore(NextResponse.json(
+        { error: access.message, code: access.code },
+        { status: 403 },
+      ))
+    }
     let ownerUserId = auth.userId
-    if (teamId) {
+    if (teamId && access.mode !== "client") {
       const requiredModules = Array.from(new Set(
         requestedSections.map(section => SECTION_MODULE[section]),
       ))
@@ -76,13 +86,6 @@ export async function GET(
       )))
       ownerUserId = accesses[0]?.dataOwnerUserId || auth.userId
     } else {
-      const access = await resolveWorkspaceAccess(auth.userId, clientId)
-      if (!access.ok) {
-        return noStore(NextResponse.json(
-          { error: access.message, code: access.code },
-          { status: 403 },
-        ))
-      }
       if (access.mode === "client") {
         // Client accounts may read the linked customer's existing module data.
         // PATCH remains restricted below, so this does not grant execution or edit access.
@@ -106,6 +109,14 @@ export async function GET(
     )
     if (!snapshot) {
       return noStore(NextResponse.json({ error: "客户不存在" }, { status: 404 }))
+    }
+    if (access.mode === "client" && snapshot.sections.penetration) {
+      snapshot.sections.penetration = {
+        penetration: await filterClientWorkspacePenetration(
+          access.link,
+          snapshot.sections.penetration.penetration as Client["penetration"],
+        ),
+      }
     }
     return noStore(NextResponse.json({ snapshot }))
   } catch (error) {
@@ -145,6 +156,7 @@ export async function PATCH(
     return noStore(NextResponse.json({ error: "客户数据超过单次同步限制" }, { status: 413 }))
   }
 
+  let clientAccountLink: ClientAccountLink | null = null
   try {
     const { clientId } = await context.params
     const teamId = String(request.nextUrl.searchParams.get("teamId") || "").trim()
@@ -199,6 +211,7 @@ export async function PATCH(
       }
       ownerUserId = access.ownerUserId
       clientAccountMode = access.mode === "client"
+      clientAccountLink = access.mode === "client" ? access.link : null
       clientAccountCanEditPenetration = access.mode === "client"
         && hasTeamPermission(access.link.permissionKeys, "penetration", "edit")
     }
@@ -243,6 +256,11 @@ export async function PATCH(
       ...(staleResult ? ["penetration" as const] : []),
     ])
     const sections = splitClientData(synced.client)
+    if (clientAccountLink && changedSections.includes("penetration")) {
+      sections.penetration = {
+        penetration: await filterClientWorkspacePenetration(clientAccountLink, synced.client.penetration),
+      }
+    }
     return noStore(NextResponse.json({
       snapshot: {
         clientId,
@@ -255,11 +273,20 @@ export async function PATCH(
     }))
   } catch (error) {
     if (error instanceof WorkspaceConflictError) {
+      const current = clientAccountLink
+        ? {
+            ...error.current,
+            client: {
+              ...error.current.client,
+              penetration: await filterClientWorkspacePenetration(clientAccountLink, error.current.client.penetration),
+            },
+          }
+        : error.current
       return noStore(NextResponse.json({
         error: error.message,
         code: "WORKSPACE_CONFLICT",
         conflictingSections: error.conflictingSections,
-        current: error.current,
+        current,
       }, { status: 409 }))
     }
     if (error instanceof WorkspaceValidationError || error instanceof SyntaxError) {
@@ -310,6 +337,9 @@ export async function DELETE(
     }
     return noStore(NextResponse.json({ ok: true }))
   } catch (error) {
+    if (error instanceof SignedWorkspaceError) {
+      return noStore(NextResponse.json({ error: error.message, code: "SIGNED_WORKSPACE" }, { status: 409 }))
+    }
     console.error("[workspace-client] delete failed", error)
     return noStore(NextResponse.json({ error: "删除客户失败" }, { status: 503 }))
   }

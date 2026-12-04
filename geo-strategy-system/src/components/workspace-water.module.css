@@ -1,0 +1,238 @@
+.home {
+  position: relative;
+  isolation: isolate;
+  min-height: calc(100svh - 4.5rem);
+  overflow: clip;
+  background: #020b2d;
+  padding-block: 2rem 3rem;
+}
+
+.backdrop {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.backdrop {
+  z-index: -1;
+  background: #020b2d url("/brand/blue-diamond-hero-v2.png") center / cover no-repeat;
+}
+
+.backdrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, rgb(2 11 45 / 56%), rgb(2 11 45 / 8%) 76%);
+}
+
+.reflection {
+  contain: strict;
+}
+
+.content {
+  position: relative;
+  display: grid;
+  gap: 1.25rem;
+}
+
+.hero {
+  min-height: 15rem;
+  padding-block: 1rem 2rem;
+  color: #f4faff;
+}
+
+.heroTitle {
+  max-width: 23ch;
+  color: #f4faff;
+  font-size: clamp(1.5rem, 2.3vw, 2rem);
+  line-height: 1.35;
+  font-weight: 500;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+
+.heroDescription,
+.heroProgress {
+  color: #d2e8ff;
+}
+
+.heroProgress svg {
+  color: #9ee9ff;
+}
+
+.primaryAction {
+  display: inline-flex;
+  min-height: 2.75rem;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 1.25rem;
+  border-radius: 0.625rem;
+  background: #f4faff;
+  padding-inline: 1.25rem;
+  color: #083a81;
+  font-size: 0.875rem;
+  font-weight: 650;
+  transition: background-color 160ms ease-out;
+}
+
+.primaryAction:hover {
+  background: #d8f3ff;
+}
+
+.primaryAction:focus-visible {
+  outline: 3px solid #8be9ff;
+  outline-offset: 4px;
+}
+
+.panel,
+.actions {
+  border-radius: 1rem;
+  background: #f6f9ff;
+  padding: 1.25rem 1.5rem;
+  box-shadow: 0 14px 40px rgb(0 12 42 / 18%);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 1.75rem;
+  row-gap: 0.75rem;
+  font-size: 0.875rem;
+}
+
+.reflection {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  opacity: 0.3;
+  /* Hide until the first surface mask is measured, avoiding a light-panel flash. */
+  mask-image: linear-gradient(transparent, transparent);
+  mask-repeat: no-repeat;
+}
+
+.ripples {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+  mask-repeat: no-repeat;
+}
+
+.clickRipple {
+  position: absolute;
+  width: 20rem;
+  height: 20rem;
+  border: 1px solid rgb(67 140 235 / 42%);
+  border-radius: 50%;
+  box-shadow: 0 0 7px rgb(93 161 250 / 10%);
+  animation: water-click-expand 720ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.clickRipple::after {
+  content: "";
+  position: absolute;
+  inset: 14%;
+  border: 1px solid rgb(100 162 244 / 24%);
+  border-radius: 50%;
+}
+
+@keyframes water-click-expand {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.06); }
+  14% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(1); }
+}
+
+.toggle {
+  position: fixed;
+  right: max(0.75rem, env(safe-area-inset-right));
+  bottom: max(0.75rem, env(safe-area-inset-bottom));
+  z-index: 61;
+  display: inline-flex;
+  width: 2.75rem;
+  height: 2.75rem;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #b3cde2;
+  border-radius: 0.75rem;
+  background: #f4faff;
+  color: #165b99;
+  cursor: pointer;
+  transition: background-color 160ms ease-out, color 160ms ease-out;
+}
+
+.toggle:hover {
+  background: #e4f5ff;
+}
+
+.toggle:focus-visible {
+  outline: 3px solid #1677ff;
+  outline-offset: 3px;
+}
+
+.toggle[aria-pressed="false"] {
+  color: #61758b;
+}
+
+.toggle:disabled {
+  cursor: default;
+  background: #eef2f7;
+  color: #74859a;
+}
+
+@media (max-width: 767px) {
+  .home {
+    padding-block: 1rem 2rem;
+  }
+
+  .hero {
+    min-height: 14rem;
+    padding-block: 0.75rem 1.5rem;
+  }
+
+  .panel,
+  .actions {
+    padding: 1rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce), (pointer: coarse), (hover: none) {
+  .reflection,
+  .ripples {
+    display: none;
+  }
+
+  .primaryAction,
+  .toggle {
+    transition: none;
+  }
+}
+
+@media print {
+  .reflection,
+  .ripples,
+  .toggle,
+  .backdrop {
+    display: none;
+  }
+
+  .home,
+  .panel,
+  .actions {
+    min-height: 0;
+    background: white;
+    box-shadow: none;
+  }
+
+  .heroTitle,
+  .heroDescription,
+  .heroProgress {
+    color: #102a43;
+  }
+}

@@ -95,7 +95,7 @@ export const AI_CREDENTIAL_VENDOR_PRESETS: AiCredentialVendorPreset[] = [
     label: "文心一言 / 百度千帆",
     baseUrl: "https://qianfan.baidubce.com/v2",
     chatPath: "/chat/completions",
-    defaultModels: ["ernie-4.5-turbo-32k"],
+    defaultModels: ["ernie-5.1"],
     allowedModules: [
       "article",
       "question",

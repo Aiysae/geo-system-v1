@@ -42,6 +42,11 @@ export async function cancelTaskCenterTask(
   if (!target) {
     throw new TaskCenterCancelError("NOT_FOUND", "任务不存在或无权停止")
   }
+  if (target.source === "geoWorkflow") {
+    const { updateWorkflow } = await import("@/lib/geo-workflow/service")
+    const run = await updateWorkflow(userId, target.sourceJobId, "cancel")
+    return { taskId: target.id, status: run.status === "cancelled" ? "cancelled" : "running", message: run.stage }
+  }
   if (isTaskCenterTerminalStatus(target.status)) {
     return {
       taskId: target.id,

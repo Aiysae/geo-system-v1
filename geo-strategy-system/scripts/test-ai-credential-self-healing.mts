@@ -36,6 +36,40 @@ assert.equal(classifyAiCredentialFailure(new Error("HTTP 429 too many requests")
 assert.equal(classifyAiCredentialFailure(new Error("HTTP 401 invalid api key")).scope, "credential")
 assert.equal(classifyAiCredentialFailure(new Error("ToolNotOpen: web search is not activated")).scope, "capability")
 assert.equal(classifyAiCredentialFailure(new Error("model not found")).scope, "model")
+// Baidu returns HTTP 401 for a retired model even when the API key works.
+const retiredBaiduModel = classifyAiCredentialFailure(new Error(
+  "文心一言 接口调用失败 HTTP 401 Unauthorized [invalid_model]：The model does not exist or you do not have access to it.",
+))
+assert.equal(retiredBaiduModel.failureClass, "model_unavailable")
+assert.equal(retiredBaiduModel.scope, "model")
+assert.equal(classifyAiCredentialFailure(new Error("HTTP 401 Unauthorized")).scope, "credential")
+
+const ernie = await saveAiCredential({
+  vendor: "ernie",
+  name: "文心旧型号隔离测试",
+  accountLabel: "型号隔离",
+  quotaGroup: "ernie-model-isolation",
+  baseUrl: "https://qianfan.baidubce.com/v2",
+  chatPath: "/chat/completions",
+  apiKey: "test-ernie-model-isolation",
+  enabled: false,
+  allowedModels: ["ernie-4.5-turbo-32k", "ernie-5.1"],
+  allowedModules: ["article"],
+  declaredCapabilities: ["chat"],
+}, "self-healing-test")
+await updateAiCredentialHealth(ernie.id, {
+  status: "healthy", verifiedCapabilities: ["chat"], consecutiveFailures: 0,
+})
+await setAiCredentialEnabled(ernie.id, true, "self-healing-test")
+await recordAiCredentialFailure(await getAiCredentialRuntime(ernie.id), new Error(
+  "文心一言 HTTP 401 Unauthorized [invalid_model]：The model does not exist or you do not have access to it.",
+), { module: "article", model: "ernie-4.5-turbo-32k", requiredCapabilities: ["chat"] })
+assert.equal((await getAiCredentialRuntime(ernie.id)).healthStatus, "healthy")
+for (const [model, expected] of [["ernie-5.1", 1], ["ernie-4.5-turbo-32k", 0]] as const) {
+  assert.equal((await getAiCredentialPoolCapacity({
+    vendor: "ernie", module: "article", model, requiredCapabilities: ["chat"],
+  })).candidateCount, expected)
+}
 
 const saved = await saveAiCredential({
   vendor: "qwen",

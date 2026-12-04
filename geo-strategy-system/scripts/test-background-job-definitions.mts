@@ -3,6 +3,7 @@ import type { BackgroundJobKind } from "../src/types"
 import type { BackgroundJobEstimate } from "../src/lib/background-jobs"
 
 const { estimateBackgroundJob, isBackgroundJobKind } = await import("../src/lib/background-jobs")
+const { resolveArticleOutputKind } = await import("../src/lib/content-output")
 
 // Captured from the public API before extraction. These are billing and routing
 // contracts, including default counts, custom allocation and competitor limits.
@@ -28,6 +29,8 @@ const cases = [
   {"kind": "keywordWebsitePrompt", "payload": {}, "expected": {"endpoint": "/api/geo-strategy/website-prompt", "featureKey": "keywordWebsitePrompt", "units": 1, "label": "关键词策略 · 网站 Prompt 生成", "credits": 3}},
   {"kind": "videoProduction", "payload": {"type": "slides"}, "expected": {"endpoint": "/api/video-production/run", "featureKey": "videoProductionSlides", "units": 1, "label": "视频生产 · 图文视频", "credits": 6}},
   {"kind": "videoProduction", "payload": {"type": "avatar"}, "expected": {"endpoint": "/api/video-production/run", "featureKey": "videoProductionAvatar", "units": 1, "label": "视频生产 · 数字人口播", "credits": 3}},
+  {"kind": "imageTextGeneration", "payload": {"itemId": "fixture-draft"}, "expected": {"endpoint": "/api/image-text/run", "featureKey": "imageTextGeneration", "units": 1, "label": "图文生成", "credits": 5}},
+  {"kind": "imageTextImage", "payload": {"itemId": "fixture-draft", "pageId": "page-1"}, "expected": {"endpoint": "/api/image-text/images/run", "featureKey": "imageTextImage", "units": 1, "label": "图文配图", "credits": 1}},
 ] satisfies Array<{ kind: BackgroundJobKind; payload: unknown; expected: BackgroundJobEstimate }>
 
 for (const { kind, payload, expected } of cases) {
@@ -40,4 +43,24 @@ for (const value of [undefined, null, "", "unknown", 0, {}]) {
 for (const payload of [{}, { promptKey: "invalid" }]) {
   assert.throws(() => estimateBackgroundJob("articleGeneration", payload), /请选择有效的文章 Prompt/)
 }
+for (const promptKey of ["pitfallGuide", "rewrite", "shortVideoScript", "brandSingleQuestionVideoScript"] as const) {
+  const expected = promptKey.endsWith("VideoScript") ? "videoScript" : "article"
+  assert.equal(resolveArticleOutputKind(promptKey), expected, "Historical requests retain their output medium")
+  assert.deepEqual(
+    estimateBackgroundJob("articleGeneration", { promptKey, outputKind: expected }),
+    estimateBackgroundJob("articleGeneration", { promptKey }),
+    "Explicit output medium must retain existing pricing",
+  )
+}
+for (const outputKind of ["imageText", "video", "future", null, "", {}, 1]) {
+  assert.throws(() => estimateBackgroundJob("articleGeneration", { promptKey: "pitfallGuide", outputKind }), /已开放的内容形式/)
+}
+assert.throws(() => estimateBackgroundJob("articleGeneration", { promptKey: "pitfallGuide", outputKind: "videoScript" }), /内容形式与创作类型不一致/)
+assert.throws(() => estimateBackgroundJob("articleGeneration", { promptKey: "shortVideoScript", outputKind: "article" }), /内容形式与创作类型不一致/)
+assert.equal(estimateBackgroundJob("articleGeneration", {
+  promptKey: "pitfallGuide", methodology: { routingVersion: "method-v1", mode: "manual", methodKey: "explainer" },
+}).credits, 8, "New method pricing must not trust a stale cheaper prompt key")
+assert.equal(estimateBackgroundJob("articleGeneration", {
+  promptKey: "thirdPartyObservation", coreQuestion: "如何核验探针随箱记录？", methodology: { routingVersion: "method-v1", mode: "auto" },
+}).credits, 5, "Automatic question answering shares the same five-point price as manual selection")
 console.log(`Background job definition contracts passed: ${cases.length} estimates, invalid kinds and prompts.`)

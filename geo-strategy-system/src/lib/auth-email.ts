@@ -191,3 +191,21 @@ function renderVerificationEmail(input: {
   </body>
 </html>`
 }
+
+export function systemEmailBaseUrl(): string {
+  return String(
+    process.env.APP_BASE_URL
+      || process.env.PUBLIC_APP_URL
+      || process.env.NEXT_PUBLIC_APP_URL
+      || "https://shitugeo.top",
+  ).trim().replace(/\/+$/, "")
+}
+
+export function escapeEmailHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;")
+}

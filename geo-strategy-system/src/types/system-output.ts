@@ -17,8 +17,11 @@ export type SystemOutputKind =
   | "keyword_advantages"
   | "keyword_strategy"
   | "keyword_website_prompt"
+  | "keyword_titles"
   | "keyword_questions"
   | "article_generation"
+  | "image_text_generation"
+  | "image_text_image"
   | "article_batch"
   | "feedback_report"
 

@@ -57,7 +57,13 @@ test('a newly opened window also pauses an existing account when the platform re
  const demo=await new DemoPlatform(f.s.directory).start();t.after(()=>demo.close());
  demo.db.prepare('INSERT INTO sessions VALUES(?,?)').run('browser-fixture','demo');demo.fault('demo','challenge');
  const session={cookies:[{name:'SESSION',value:'browser-fixture',domain:'.csdn.net',path:'/'}],origins:[]};
- const browser=new AccountBrowser(f.s,demo.url),handle={owner:'owner',page:{isClosed:()=>false},context:{},version:f.s.account('owner',f.a.id).session_version,lastCheck:0};
+ const profileRunner=async(input,{fixtureUrl})=>{
+  assert.equal(fixtureUrl,demo.url);
+  const response=await fetch(demo.url+'/blog-console-api/v1/user/info',{headers:{cookie:'SESSION='+input.session.cookies[0].value}});
+  assert.equal(response.status,403);
+  return {ok:false,code:'CHALLENGE',message:'需要平台验证'};
+ };
+ const browser=new AccountBrowser(f.s,demo.url,profileRunner),handle={owner:'owner',page:{isClosed:()=>false},context:{},version:f.s.account('owner',f.a.id).session_version,lastCheck:0};
  browser.captureState=async()=>session;browser.handles.set(f.a.id,handle);
  await browser.verify('owner',f.a.id);
  assert.equal(f.s.account('owner',f.a.id).state,'needs_verification');assert.equal(handle.reviewRequired,true);

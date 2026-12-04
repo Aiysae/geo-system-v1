@@ -1,0 +1,647 @@
+/* Decision-first surface. Existing GEO controls and type tokens still own the advanced views. */
+.df-board,
+.df-report-wrap,
+.df-customer {
+  color: var(--geo-ink);
+  min-width: 0;
+}
+.df-board,
+.df-report-wrap {
+  border: 1px solid var(--geo-line);
+  border-radius: 10px;
+  background: var(--geo-surface-raised);
+  padding: 0 clamp(16px, 3.1cqw, 36px);
+}
+.df-board :where(button, a, summary),
+.df-report-tools button,
+.df-past summary,
+.df-history summary {
+  touch-action: manipulation;
+}
+.df-board :where(button, a):focus-visible,
+.df-report-tools :focus-visible,
+.df-advanced-nav button:focus-visible,
+.df-customer summary:focus-visible {
+  outline: 2px solid var(--geo-blue-600);
+  outline-offset: 3px;
+}
+.df-bar,
+.df-bar > div,
+.df-bar-actions,
+.df-focus-actions,
+.df-map-head,
+.df-legend,
+.df-page,
+.df-focus-meta,
+.df-row-prices,
+.df-board-foot,
+.df-advanced-nav,
+.df-report header,
+.df-report-tools,
+.df-customer-head,
+.df-account-note {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.df-bar,
+.df-map-head,
+.df-board-foot,
+.df-customer-head,
+.df-report header {
+  justify-content: space-between;
+}
+.df-bar {
+  border-bottom: 1px solid var(--geo-line);
+  min-height: 58px;
+}
+.df-bar h2,
+.df-map h3,
+.df-report h2,
+.df-map-head h3 {
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--geo-ink);
+}
+.df-version,
+.df-bar-actions,
+.df-goal,
+.df-focus-meta,
+.df-board-foot,
+.df-map-head small,
+.df-msg,
+.df-advanced-nav,
+.df-account-note {
+  font-size: 12px;
+  color: var(--geo-text-secondary);
+}
+.df-version {
+  background: var(--muted);
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.df-bar-actions :is(button, a),
+.df-link,
+.df-backlink,
+.df-report-tools button,
+.df-advanced-nav button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--geo-blue-600);
+  font-size: 13px;
+  font-weight: 600;
+  min-height: 36px;
+}
+.df-bar-actions {
+  gap: 18px;
+}
+.df-bar-actions button {
+  color: var(--geo-text-secondary);
+}
+.df-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+  align-items: center;
+  gap: 24px;
+  padding: 26px 0 24px;
+}
+.df-summary h3,
+.df-zero h3 {
+  font-size: clamp(23px, 2.5cqw, 32px);
+  font-weight: 660;
+  line-height: 1.3;
+  letter-spacing: -0.025em;
+  margin: 0 0 6px;
+  color: var(--geo-ink-2);
+}
+.df-summary p,
+.df-zero p,
+.df-goal {
+  font-size: 13px;
+  color: var(--geo-text-secondary);
+  line-height: 1.65;
+}
+.df-sum-price {
+  display: grid;
+  justify-items: end;
+  gap: 3px;
+  text-align: right;
+}
+.df-sum-price > span,
+.df-sum-price small,
+.df-report > small {
+  font-size: 12px;
+  color: var(--geo-text-secondary);
+}
+.df-sum-price strong {
+  font-size: clamp(22px, 2.5cqw, 32px);
+  line-height: 1.25;
+  font-weight: 620;
+  letter-spacing: -0.032em;
+  font-variant-numeric: tabular-nums;
+  color: var(--geo-ink-2);
+}
+.df-map {
+  padding: 2px 0 17px;
+}
+.df-map-head {
+  margin-bottom: 10px;
+}
+.df-map-head small {
+  font-weight: 400;
+  margin-left: 6px;
+}
+.df-tiles {
+  display: grid;
+  grid-template-columns: repeat(var(--tile-count), minmax(0, 1fr));
+  gap: 5px;
+}
+.df-board .t-formal {
+  --t-fill: #d2eee4;
+  --t-text: #135c4d;
+  --t-accent: #2c826b;
+}
+.df-board .t-pilot {
+  --t-fill: #deedfe;
+  --t-text: #194f82;
+  --t-accent: #3574ac;
+}
+.df-board .t-need {
+  --t-fill: #f9e6c0;
+  --t-text: #6d470b;
+  --t-accent: #a6762d;
+}
+.df-board .t-stop {
+  --t-fill: #f6dcd9;
+  --t-text: #843c40;
+  --t-accent: #a25b61;
+}
+.df-board .t-off,
+.df-board .t-idle {
+  --t-fill: #eaf0f4;
+  --t-text: #465c71;
+  --t-accent: #718497;
+}
+.df-tile {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 7px 5px;
+  min-height: 56px;
+  position: relative;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--t-fill);
+  color: var(--t-text);
+  font-size: 16px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.df-tile-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.df-tile-caption {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+.df-tile[aria-pressed="true"] {
+  border: 2px solid var(--t-accent);
+}
+.df-tile[aria-pressed="true"]:after {
+  content: "";
+  position: absolute;
+  bottom: 3px;
+  width: 12px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--t-accent);
+}
+.df-tile:only-child {
+  max-width: 160px;
+}
+.df-legend {
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  min-height: 36px;
+  color: var(--geo-text-secondary);
+  font-size: 12px;
+  margin-top: 6px;
+}
+.df-legend > span,
+.df-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.df-legend svg,
+.df-tag svg {
+  color: var(--t-text);
+  width: 13px;
+  height: 13px;
+}
+.df-legend b {
+  font-variant-numeric: tabular-nums;
+  color: var(--geo-ink);
+}
+.df-page {
+  margin-left: auto;
+  gap: 6px;
+}
+.df-page button {
+  display: grid;
+  place-items: center;
+  min-width: 30px;
+  min-height: 30px;
+  border: 1px solid var(--geo-line);
+  border-radius: 5px;
+}
+.df-find {
+  background: var(--geo-surface-soft);
+  padding: 12px;
+  border-radius: 7px;
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+.df-find input {
+  width: 100%;
+  padding: 8px 10px;
+  background: white;
+  border: 1px solid var(--geo-line-strong);
+  border-radius: 6px;
+}
+.df-find ul {
+  max-height: 210px;
+  overflow: auto;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.df-find li button {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  min-height: 38px;
+  text-align: left;
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--geo-line);
+}
+.df-find li button span {
+  font-size: 12px;
+  color: var(--geo-text-secondary);
+}
+.df-find li button svg {
+  flex: none;
+  margin-left: auto;
+}
+.df-focus {
+  padding: 19px 0 21px;
+  border-top: 1px solid var(--geo-line);
+}
+.df-focus-meta {
+  gap: 9px;
+  margin-bottom: 7px;
+}
+.df-tag {
+  border-radius: 4px;
+  background: var(--t-fill);
+  color: var(--t-text);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 7px;
+}
+.df-focus h3 {
+  font-size: clamp(18px, 2cqw, 23px);
+  line-height: 1.5;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+  color: var(--geo-ink);
+}
+.df-focus p {
+  overflow-wrap: anywhere;
+}
+.df-basis {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--geo-text-secondary);
+  font-size: 13px;
+  margin: 6px 0 0;
+}
+.df-basis b {
+  color: var(--geo-ink);
+  font-variant-numeric: tabular-nums;
+}
+.df-row-prices {
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  margin: 12px 0;
+  font-size: 13px;
+  color: var(--geo-text-secondary);
+}
+.df-row-prices b {
+  font-variant-numeric: tabular-nums;
+  color: var(--geo-ink);
+}
+.df-remedy,
+.df-report-next {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin-top: 14px;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.df-remedy > svg,
+.df-report-next > svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--t-accent, var(--geo-blue-600));
+}
+.df-remedy b,
+.df-report-next b {
+  font-weight: 600;
+  color: var(--geo-ink);
+}
+.df-remedy p,
+.df-report-next p,
+.df-warning {
+  font-size: 13px;
+  color: var(--geo-text-secondary);
+}
+.df-warning {
+  margin: 8px 0;
+  color: #6d470b;
+}
+.df-focus-actions {
+  margin-top: 13px;
+  flex-wrap: wrap;
+}
+.df-board-foot {
+  min-height: 54px;
+  border-top: 1px solid var(--geo-line);
+  padding: 9px 0;
+  flex-wrap: wrap;
+}
+.df-msg {
+  padding: 8px 0;
+}
+.df-zero {
+  display: grid;
+  justify-items: start;
+  align-content: center;
+  gap: 8px;
+  min-height: 230px;
+  padding: 22px 0;
+}
+.df-zero > svg {
+  color: var(--geo-blue-600);
+  margin-bottom: 3px;
+}
+.df-zero h2 {
+  font-size: 20px;
+  font-weight: 650;
+}
+.df-zero button {
+  margin-top: 9px;
+}
+.df-advanced-nav {
+  justify-content: flex-start;
+  gap: 16px;
+  margin: 0 0 8px;
+}
+.df-advanced-nav button:last-child:not(:first-child) {
+  margin-left: auto;
+}
+.df-report {
+  padding: 20px 0 16px;
+}
+.df-report header {
+  padding-bottom: 13px;
+  border-bottom: 1px solid var(--geo-line);
+}
+.df-report-core {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 34px;
+  align-items: center;
+  margin: 18px 0;
+}
+.df-scale > div:first-child,
+.df-scale-labels {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 5px;
+}
+.df-scale h3 {
+  font-size: 22px;
+  font-weight: 650;
+  color: var(--geo-ink-2);
+}
+.df-scale span,
+.df-report dt,
+.df-sample {
+  font-size: 12px;
+  color: var(--geo-text-secondary);
+}
+.df-scale-track {
+  position: relative;
+  height: 10px;
+  background: linear-gradient(
+    to right,
+    #cce3d9 0 24.7%,
+    white 24.7% 25.3%,
+    #c2dcf4 25.3% 49.7%,
+    white 49.7% 50.3%,
+    #efd6a6 50.3% 74.7%,
+    white 74.7% 75.3%,
+    #e5babe 75.3% 100%
+  );
+  border-radius: 4px;
+  margin: 12px 0 6px;
+}
+.df-scale-track i {
+  position: absolute;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  border: 3px solid #213c53;
+  border-radius: 50%;
+  background: white;
+  transform: translate(-50%, -50%);
+}
+.df-scale-labels span {
+  width: 25%;
+  text-align: center;
+}
+.df-report dl {
+  display: grid;
+  gap: 9px;
+}
+.df-report dd {
+  font-size: 16px;
+  line-height: 1.5;
+  font-weight: 620;
+  color: var(--geo-ink);
+}
+.df-report-next {
+  padding: 12px 14px;
+  background: var(--geo-surface-soft);
+  border-radius: 6px;
+}
+.df-report > small {
+  display: block;
+  margin-top: 10px;
+}
+.df-report-tools {
+  border-top: 1px solid var(--geo-line);
+  gap: 20px;
+  padding: 5px 0;
+}
+.df-history summary,
+.df-past summary {
+  cursor: pointer;
+  min-height: 36px;
+  line-height: 1.6;
+  font-size: 14px;
+  color: var(--geo-ink-2);
+  font-weight: 600;
+}
+.df-history summary svg {
+  display: inline;
+  vertical-align: middle;
+  margin-right: 6px;
+}
+.df-customer {
+  border: 1px solid var(--geo-line);
+  background: white;
+  padding: 18px 24px;
+  border-radius: 10px;
+}
+.df-customer-head h1 {
+  font-family: var(--font-display);
+  font-size: 26px;
+}
+.df-customer-head p,
+.df-account-note {
+  color: var(--geo-text-secondary);
+  font-size: 13px;
+}
+.df-account-note {
+  border-top: 1px solid var(--geo-line);
+  padding-top: 10px;
+}
+.df-account-note svg {
+  flex: none;
+}
+.df-past details {
+  padding: 7px 0;
+}
+@media (hover: hover) {
+  .df-tile:hover {
+    border-color: var(--t-accent);
+  }
+  .df-find li button:hover {
+    background: white;
+  }
+  .df-link:hover,
+  .df-bar-actions a:hover,
+  .df-report-tools button:hover {
+    text-decoration: underline;
+  }
+}
+@container difficulty (max-width:740px) {
+  .df-tiles {
+    grid-template-columns: repeat(min(var(--tile-count), 6), minmax(0, 1fr));
+  }
+  .df-tile {
+    min-height: 46px;
+  }
+  .df-report-core {
+    gap: 18px;
+  }
+}
+@container difficulty (max-width:540px) {
+  .df-bar {
+    gap: 5px;
+    min-height: 50px;
+    flex-wrap: wrap;
+    padding: 5px 0;
+  }
+  .df-bar > div,
+  .df-bar-actions {
+    gap: 8px;
+  }
+  .df-bar-actions :is(button, a) {
+    font-size: 12px;
+  }
+  .df-summary {
+    grid-template-columns: 1fr;
+    gap: 14px;
+    padding: 17px 0 12px;
+  }
+  .df-sum-price {
+    display: flex;
+    align-items: baseline;
+    justify-content: flex-start;
+    text-align: left;
+    gap: 5px 9px;
+    flex-wrap: wrap;
+  }
+  .df-sum-price strong {
+    font-size: 23px;
+  }
+  .df-sum-price small {
+    width: 100%;
+  }
+  .df-tiles {
+    grid-template-columns: repeat(min(var(--tile-count), 4), minmax(0, 1fr));
+  }
+  .df-tile {
+    min-height: 43px;
+    font-size: 14px;
+  }
+  .df-legend {
+    gap: 4px 9px;
+  }
+  .df-map {
+    padding-bottom: 10px;
+  }
+  .df-focus {
+    padding: 14px 0;
+  }
+  .df-board-foot {
+    gap: 4px;
+  }
+  .df-report-core {
+    grid-template-columns: 1fr;
+  }
+  .df-report dl {
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  }
+  .df-customer {
+    padding: 12px 16px;
+  }
+}
+@media print {
+  .df-advanced-nav,
+  .df-board-foot button,
+  .df-report-tools,
+  .df-bar-actions {
+    display: none !important;
+  }
+}

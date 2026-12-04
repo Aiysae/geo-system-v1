@@ -34,6 +34,11 @@ let lastActionPath = ""
 let lastActionPayload: Record<string, unknown> | undefined
 let lastPlanPayload: Record<string, unknown> | undefined
 const server = http.createServer(async (request, response) => {
+  if (request.url === "/api/agent/v1/image-text/image-cli-fixture/download?version=2" && request.headers.authorization === "Bearer cli-test-token") {
+    response.setHeader("Content-Type", "application/zip")
+    response.end(Buffer.from("image-text-zip-fixture"))
+    return
+  }
   if (request.url === "/api/agent/v1/capabilities" && request.headers.authorization === "Bearer cli-test-token") {
     response.setHeader("Content-Type", "application/json")
     response.end(JSON.stringify({ ok: true, data: { apiVersion: "v1", token: { id: "agt_cli" } }, meta: { traceId: "trace_cli" } }))
@@ -51,17 +56,17 @@ const server = http.createServer(async (request, response) => {
     }))
     return
   }
-  if (request.url === "/api/agent/v1/actions/research.run" && request.method === "POST" && request.headers.authorization === "Bearer cli-test-token") {
+  if (["/api/agent/v1/actions/research.run", "/api/agent/v1/actions/workflow.preview"].includes(request.url || "") && request.method === "POST" && request.headers.authorization === "Bearer cli-test-token") {
     const chunks: Buffer[] = []
     for await (const chunk of request) chunks.push(Buffer.from(chunk))
-    lastActionPath = request.url
+    lastActionPath = request.url || ""
     lastActionPayload = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>
     response.statusCode = 202
     response.setHeader("Content-Type", "application/json")
     response.end(JSON.stringify({
       ok: true,
       data: {
-        action: "research.run",
+        action: request.url?.split("/").at(-1),
         task: { taskId: "task_background_cli_test" },
       },
       meta: { traceId: "trace_cli_action", requestId: lastActionPayload.requestId },
@@ -118,6 +123,16 @@ try {
   assert.equal(JSON.parse(research.stdout).task.taskId, "task_background_cli_test")
   assert.equal(lastActionPath, "/api/agent/v1/actions/research.run")
   assert.equal(lastActionPayload?.requestId, "cli_research_test_0001")
+  await fs.writeFile(payloadFile, JSON.stringify({ clientId: "client-cli-test", requestId: "cli_workflow_test_0001", maxCredits: 300, publishMode: "drafts" }))
+  const workflow = await run(["workflow", "preview", "--file", payloadFile, "--dry-run", "--json"])
+  assert.equal(workflow.code, 0, workflow.stderr)
+  assert.equal(lastActionPath, "/api/agent/v1/actions/workflow.preview")
+  assert.equal(lastActionPayload?.requestId, "cli_workflow_test_0001")
+  assert.equal(lastActionPayload?.dryRun, true)
+  const imageZipPath = path.join(directory, "image-text.zip")
+  const imageDownload = await run(["image-text", "download", "image-cli-fixture", "--version", "2", "--out", imageZipPath])
+  assert.equal(imageDownload.code, 0, imageDownload.stderr)
+  assert.equal(await fs.readFile(imageZipPath, "utf8"), "image-text-zip-fixture")
   const configFile = path.join(directory, "shitu-geo", "config.json")
   if (process.platform !== "win32") {
     assert.equal((await fs.stat(configFile)).mode & 0o777, 0o600)

@@ -81,7 +81,7 @@ export async function GET(request: NextRequest) {
     )
     const requestedPage = Number(request.nextUrl.searchParams.get("page"))
     const requestedPageSize = Number(request.nextUrl.searchParams.get("pageSize"))
-    if (Number.isFinite(requestedPage) || Number.isFinite(requestedPageSize)) {
+    if (request.nextUrl.searchParams.has("page") || request.nextUrl.searchParams.has("pageSize")) {
       const page = Math.max(1, Math.floor(requestedPage) || 1)
       const pageSize = Math.max(1, Math.min(500, Math.floor(requestedPageSize) || 100))
       const offset = (page - 1) * pageSize

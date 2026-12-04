@@ -125,15 +125,27 @@ function renderUpdate() {
   const labels = {
     checking: "正在检查",
     downloading: "正在下载",
+    available: "发现新版本",
+    deferred: "稍后更新",
+    installing: "正在安装",
     ready: "新版本已就绪",
-    error: "更新检查未完成",
+    error: "更新未完成",
     current: "当前已是最新版本",
     development: "当前为开发版",
     idle: "检查客户端版本",
   }
   document.querySelector("#update-title").textContent = labels[update.status] || labels.idle
-  document.querySelector("#update-message").textContent = update.message || "当前已是最新版本"
-  document.querySelector("#check-updates").disabled = ["checking", "downloading"].includes(update.status)
+  document.querySelector("#update-message").textContent = update.message || "尚未检查更新"
+  const primary = document.querySelector("#check-updates")
+  primary.dataset.action = update.status === "error" ? update.action || "check"
+    : update.status === "ready" ? "install" : ["available","deferred"].includes(update.status) ? "download" : "check"
+  primary.textContent = update.status === "error" ? ({download:"重试下载",install:"重试安装",check:"重试检查"}[primary.dataset.action] || "重试检查")
+    : ({check:"检查更新",download:"立即下载",install:"重启并安装"}[primary.dataset.action])
+  const busy = { checking:"正在检查",downloading:"正在下载",installing:"正在安装" }[update.status]
+  if (busy) primary.textContent = busy
+  primary.disabled = Boolean(busy)
+  document.querySelector("#later-update").hidden = update.status !== "available"
+  document.querySelector("#manual-update").hidden = update.status !== "error"
 }
 
 function render() {
@@ -185,10 +197,20 @@ document.querySelector("#clear-downloads").addEventListener("click", async () =>
 })
 
 document.querySelector("#open-network-settings").addEventListener("click", () => selectTab("network"))
-document.querySelector("#check-updates").addEventListener("click", async () => {
-  state.update = await window.shituDesktopCenter.checkForUpdates()
-  renderUpdate()
-})
+async function executeUpdate(action) {
+  if (!state) return
+  try {
+    if (action === "check") await window.shituDesktopCenter.checkForUpdates()
+    else await window.shituDesktopCenter.updateAction(action)
+    state.update = (await window.shituDesktopCenter.getState()).update
+    renderUpdate()
+  } catch {
+    document.querySelector("#update-message").textContent = "操作未完成，请稍后重试。"
+  }
+}
+document.querySelector("#check-updates").addEventListener("click", event => void executeUpdate(event.currentTarget.dataset.action || "check"))
+document.querySelector("#later-update").addEventListener("click", () => void executeUpdate("later"))
+document.querySelector("#manual-update").addEventListener("click", () => void executeUpdate("manual"))
 
 window.shituDesktopCenter.onStateChanged(async () => {
   state = await window.shituDesktopCenter.getState()

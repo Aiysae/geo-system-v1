@@ -1,16 +1,17 @@
 import { openaiCompatRaw, type ChatArgs } from "./openai-compat"
-import { chatWithLocalWebSearchTool } from "./tool-loop"
+import { chatWithLocalWebSearchTool, messageText } from "./tool-loop"
 import { extractSourcesFromUnknown } from "./source-extract"
 import { withBeijingTime } from "./time-context"
 import { buildAiChatUrl, getAiProviderRuntimeSetting } from "@/lib/ai-settings"
 import { getChatRuntimeSetting } from "@/lib/llm/runtime-config"
-import { chatWithAuditableExternalSearch, moonshotAuditableSearch } from "./auditable-external-search"
+import { chatWithAuditableExternalSearch, chatWithDeepSeekQuestionSearch, moonshotAuditableSearch } from "./auditable-external-search"
+import { isStrictPenetrationBlindArgs } from "./blind-request-audit"
 
 // Kimi (Moonshot) 适配器
 //
-// 渗透率严格联网盲测由 Kimi 负责工具选择和最终作答，检索走 Moonshot 官方
-// 搜索接口 /v1/tools/search，返回可审计的标题、摘要和网址（$web_search 不把
-// 来源交给调用方，无法审计）。分析/裁判路径仍可使用官方 $web_search；
+// 疑问句检测由 Kimi 负责工具选择和最终作答，账号池指定 DeepSeek 检索。
+// 未指定搜索源的直接严格调用仍走 Moonshot 官方 /v1/tools/search。
+// 两者都返回可审计的标题、摘要和网址。分析/裁判路径仍可使用官方 $web_search；
 // TokenHub 等路径不参与严格盲测。
 // 严格按 Moonshot 文档处理 tool_calls 循环：
 //   https://platform.moonshot.cn/docs/api/tool_use#web-search
@@ -38,23 +39,6 @@ export async function isKimiConfigured(): Promise<boolean> {
 const WEB_SEARCH_TOOL = {
   type: "builtin_function",
   function: { name: "$web_search" },
-}
-
-function messageText(content: unknown): string {
-  if (typeof content === "string") return content
-  if (Array.isArray(content)) {
-    return content
-      .map(part => {
-        if (part && typeof part === "object" && "text" in part) {
-          const text = (part as { text?: unknown }).text
-          return typeof text === "string" ? text : ""
-        }
-        return ""
-      })
-      .filter(Boolean)
-      .join("\n")
-  }
-  return ""
 }
 
 function isOfficialMoonshotUrl(value: string): boolean {
@@ -234,20 +218,26 @@ async function chatKimiStrictSearch(args: ChatArgs): Promise<string> {
     throw new Error("Kimi 严格联网必须使用 Moonshot 国内官方 API 地址。")
   }
   const timeoutSec = args.timeoutSec ?? kimiConfig.timeout
-
-  return chatWithAuditableExternalSearch({
+  const generation = {
     args,
     endpoint: url,
     apiKey: key,
     model: selectedModel,
     label: LABEL,
     modelProvider: "moonshot",
-    search: moonshotAuditableSearch(key, url, timeoutSec),
     requestTimeoutSec: timeoutSec,
     temperature: shouldDisableThinking(selectedModel) ? undefined : args.temperature,
     extraBody: shouldDisableThinking(selectedModel)
       ? { thinking: { type: "disabled" } }
       : undefined,
+  }
+  if (args.penetrationSearchProvider === "deepseek" && isStrictPenetrationBlindArgs(args)) {
+    return chatWithDeepSeekQuestionSearch(generation)
+  }
+
+  return chatWithAuditableExternalSearch({
+    ...generation,
+    search: moonshotAuditableSearch(key, url, timeoutSec),
   })
 }
 

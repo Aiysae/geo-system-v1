@@ -221,6 +221,8 @@ export async function findKnowledgeImportByRequest(
   return id ? load(id) : null
 }
 
+export class KnowledgeImportRequestConflict extends Error {}
+
 export async function createKnowledgeImportRecord(input: {
   ownerUserId: string
   workspaceOwnerUserId: string
@@ -232,20 +234,30 @@ export async function createKnowledgeImportRecord(input: {
     buffer: Buffer
   }>
 }): Promise<StoredKnowledgeImportRecord> {
+  function validateReplay(existing: StoredKnowledgeImportRecord) {
+    if (existing.workspaceOwnerUserId !== input.workspaceOwnerUserId || existing.clientId !== input.clientId ||
+      existing.teamId !== input.teamId || existing.files.length !== input.files.length ||
+      !existing.files.every((file, i) => file.name === input.files[i].metadata.name && file.sha256 === input.files[i].metadata.sha256)) {
+      throw new KnowledgeImportRequestConflict("该请求编号已用于其他品牌或文件，请重新发起导入")
+    }
+    return existing
+  }
   const existing = await findKnowledgeImportByRequest(input.ownerUserId, input.requestId)
-  if (existing) return existing
+  if (existing) return validateReplay(existing)
   const claimKey = createClaimKey(input.ownerUserId, input.requestId)
   const claimToken = await acquireClaim(claimKey, 120)
   if (!claimToken) {
     for (let attempt = 0; attempt < 60; attempt += 1) {
       const concurrent = await findKnowledgeImportByRequest(input.ownerUserId, input.requestId)
-      if (concurrent) return concurrent
+      if (concurrent) return validateReplay(concurrent)
       await sleep(100)
     }
     throw new Error("该批资料正在创建，请稍后刷新导入记录")
   }
   const id = `kimp_${randomUUID().replace(/-/g, "")}`
   try {
+    const concurrent = await findKnowledgeImportByRequest(input.ownerUserId, input.requestId)
+    if (concurrent) return validateReplay(concurrent)
     const paths: Record<string, string> = {}
     for (const file of input.files) {
       const target = storagePath(input.ownerUserId, id, file.metadata.id, file.metadata.name)
@@ -286,6 +298,28 @@ export async function patchKnowledgeImportRecord(
   id: string,
   mutate: (record: StoredKnowledgeImportRecord) => void,
 ): Promise<StoredKnowledgeImportRecord | null> {
+  if (backend() === "postgres") {
+    await ensureSchema()
+    const db = await pool().connect()
+    try {
+      await db.query("BEGIN")
+      const result = await db.query<{ data: unknown }>("SELECT data FROM geo_knowledge_imports_v1 WHERE id=$1 FOR UPDATE", [id])
+      const current = normalize(result.rows[0]?.data)
+      if (current) {
+        mutate(current)
+        current.updatedAt = new Date().toISOString()
+        await db.query("UPDATE geo_knowledge_imports_v1 SET data=$2::jsonb, updated_at=$3 WHERE id=$1",
+          [id, JSON.stringify(current), current.updatedAt])
+      }
+      await db.query("COMMIT")
+      return current
+    } catch (error) {
+      await db.query("ROLLBACK")
+      throw error
+    } finally {
+      db.release()
+    }
+  }
   const current = await load(id)
   if (!current) return null
   mutate(current)
@@ -403,3 +437,5 @@ export async function releaseKnowledgeImportCommitLease(
 }
 
 export { SCHEMA_SQL as KNOWLEDGE_IMPORT_SCHEMA_SQL }
+
+export { rootDirectory as knowledgeImportFilesDirectory }

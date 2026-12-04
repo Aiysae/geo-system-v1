@@ -24,6 +24,22 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
 }
 
+function stableValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stableValue)
+  if (!value || typeof value !== "object") return value
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, nested]) => [key, stableValue(nested)]),
+  )
+}
+
+export function jobPayloadHash(payload: unknown): string {
+  return createHash("sha256")
+    .update(JSON.stringify(stableValue(payload)))
+    .digest("hex")
+}
+
 export function normalizeJobRequestId(value: unknown): string {
   const requestId = String(value || "").trim()
   if (!requestId) return `legacy_${randomUUID().replace(/-/g, "")}`
@@ -34,7 +50,7 @@ export function normalizeJobRequestId(value: unknown): string {
 }
 
 export function jobIdFromRequest(
-  prefix: "pjob" | "djob" | "qjob" | "rjob",
+  prefix: "pjob" | "djob" | "qjob" | "rjob" | "bgjob",
   ownerUserId: string,
   requestId: string,
 ): string {

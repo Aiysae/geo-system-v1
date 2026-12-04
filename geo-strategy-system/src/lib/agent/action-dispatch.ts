@@ -6,8 +6,11 @@ import { AGENT_ACTION_REGISTRY } from "@/lib/agent/action-catalog"
 import { AgentApiError } from "@/lib/agent/api"
 import { runWithAgentActor } from "@/lib/agent/actor-context"
 import { taskCenterTaskId } from "@/lib/task-center/store"
-import type { AgentActionName, AgentAuthContext } from "@/types/agent"
+import type { AgentActionName, AgentActionContext } from "@/types/agent"
 import type { TaskCenterSource } from "@/types/task-center"
+import { isBusinessAgentAction } from "./business-actions"
+import { businessAgentRoute } from "./business-action-routes"
+import { isWorkflowAgentAction, workflowAgentRoute } from "./workflow-actions"
 
 export type AgentSubmittedTask = {
   taskId: string
@@ -61,14 +64,84 @@ function businessPayload(payload: Record<string, unknown>): Record<string, unkno
 async function routeForAction(
   action: AgentActionName,
   payload: Record<string, unknown>,
-  auth: AgentAuthContext,
+  auth: AgentActionContext,
 ): Promise<{
   path: string
   handler: RouteHandler
-  method?: "GET" | "POST" | "PATCH" | "DELETE"
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
   payload?: Record<string, unknown>
   body?: BodyInit
 }> {
+  if (isBusinessAgentAction(action)) return businessAgentRoute(action, payload, auth)
+  if (isWorkflowAgentAction(action)) return workflowAgentRoute(action, payload, auth)
+  const query = (fields: string[]) => {
+    const params = new URLSearchParams()
+    for (const key of fields) if (payload[key] !== undefined) params.set(key, String(payload[key]))
+    return params.toString()
+  }
+  if (action === "penetration.history.list") {
+    const route = await import("@/app/api/penetration/history/route")
+    return { path: `/api/penetration/history?${query(["clientId", "teamId", "page", "pageSize", "days", "status"])}`, handler: route.GET, method: "GET" }
+  }
+  if (action === "penetration.history.get" || action === "penetration.history.delete") {
+    const route = await import("@/app/api/penetration/history/[historyId]/route")
+    const historyId = String(payload.historyId)
+    const method = action === "penetration.history.get" ? "GET" : "DELETE"
+    return { path: `/api/penetration/history/${encodeURIComponent(historyId)}?${query(["view", "model"])}`, method, handler: req => route[method](req, { params: Promise.resolve({ historyId }) }) }
+  }
+  if (action === "penetration.share.list" || action === "penetration.share.create" || action === "penetration.share.delete") {
+    const route = await import("@/app/api/penetration/shares/route")
+    const method = action === "penetration.share.list" ? "GET" : action === "penetration.share.delete" ? "DELETE" : "POST"
+    return { path: `/api/penetration/shares?${query(["clientId", "teamId", "token"])}`, handler: route[method], method, ...(method === "POST" ? { payload } : {}) }
+  }
+  if (action === "penetration.exclusions.update") {
+    const route = await import("@/app/api/penetration/excluded-subjects/client/route")
+    return { path: "/api/penetration/excluded-subjects/client", handler: route.POST, payload }
+  }
+  if (action === "penetration.rerun.decide") {
+    const route = await import("@/app/api/penetration/jobs/[jobId]/route")
+    const jobId = String(payload.jobId)
+    return { path: `/api/penetration/jobs/${encodeURIComponent(jobId)}`, handler: req => route.PATCH(req, { params: Promise.resolve({ jobId }) }), method: "PATCH", payload: { action: payload.decision } }
+  }
+  if (action === "article.batch.retry" || action === "article.batch.restart") {
+    const route = await import("@/app/api/article-generation/batches/[batchId]/route")
+    const batchId = String(payload.batchId)
+    return { path: `/api/article-generation/batches/${encodeURIComponent(batchId)}`, handler: req => route.PATCH(req, { params: Promise.resolve({ batchId }) }), method: "PATCH", payload: { action: action === "article.batch.retry" ? "retryFailed" : "restart", requestId: payload.requestId } }
+  }
+  if (action === "video.list" || action === "video.run") {
+    const route = await import("@/app/api/video-production/route")
+    return action === "video.list"
+      ? { path: `/api/video-production?${query(["clientId", "teamId"])}`, handler: route.GET, method: "GET" }
+      : { path: "/api/video-production", handler: route.POST, payload }
+  }
+  if (action === "video.get" || action === "video.update" || action === "video.delete") {
+    const route = await import("@/app/api/video-production/[itemId]/route")
+    const itemId = String(payload.itemId)
+    const method = action === "video.get" ? "GET" : action === "video.update" ? "PATCH" : "DELETE"
+    return { path: `/api/video-production/${encodeURIComponent(itemId)}`, handler: req => route[method](req, { params: Promise.resolve({ itemId }) }), method, ...(method === "PATCH" ? { payload: payload.script as Record<string, unknown> } : {}) }
+  }
+  if (action === "video.image.run") {
+    const route = await import("@/app/api/video-production/[itemId]/images/route")
+    const itemId = String(payload.itemId)
+    return { path: `/api/video-production/${encodeURIComponent(itemId)}/images`, handler: req => route.POST(req, { params: Promise.resolve({ itemId }) }), payload }
+  }
+  if (action === "publishing.local.read" || action === "publishing.local.run") {
+    const route = await import("@/app/api/local-publishing/route")
+    return action === "publishing.local.read"
+      ? { path: `/api/local-publishing?action=${encodeURIComponent(String(payload.operation))}&${query(["id"])}`, handler: route.GET, method: "GET" }
+      : { path: "/api/local-publishing", handler: route.POST, payload: { action: payload.operation, input: payload.input || {} } }
+  }
+  if (action === "publishing.local.asset.upload") {
+    const route = await import("@/app/api/local-publishing/assets/route")
+    const form = new FormData()
+    form.set("kind", String(payload.kind))
+    form.set("file", new File([Buffer.from(String(payload.base64), "base64")], String(payload.name)))
+    return { path: "/api/local-publishing/assets", handler: route.POST, body: form }
+  }
+  if (action === "publishing.local.asset.import") {
+    const route = await import("@/app/api/local-publishing/assets/import/route")
+    return { path: "/api/local-publishing/assets/import", handler: route.POST, payload: { id: payload.assetId } }
+  }
   if (action === "penetration.run") {
     const route = await import("@/app/api/penetration/jobs/route")
     return { path: "/api/penetration/jobs", handler: route.POST, payload }
@@ -743,7 +816,7 @@ export function buildAgentSubmittedTask(
 export async function dispatchAgentAction(input: {
   action: AgentActionName
   payload: Record<string, unknown>
-  auth: AgentAuthContext
+  auth: AgentActionContext
   origin: string
 }): Promise<AgentActionDispatchResult> {
   const route = await routeForAction(input.action, input.payload, input.auth)
@@ -759,6 +832,8 @@ export async function dispatchAgentAction(input: {
         "Content-Type": "application/json",
         "Content-Length": String(bodyLength),
       } : {}),
+      Origin: new URL(input.origin).origin,
+      Host: new URL(input.origin).host,
       "X-Request-Id": input.auth.traceId,
       "X-Agent-Token-Id": input.auth.token.id,
     },

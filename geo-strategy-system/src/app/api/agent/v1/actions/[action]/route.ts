@@ -1,3 +1,4 @@
+import { prepareAgentAction } from "@/lib/agent/action-preparation"
 import { NextRequest } from "next/server"
 import { AGENT_ACTION_REGISTRY, estimateAgentAction, isAgentActionName, parseAgentActionInput } from "@/lib/agent/action-catalog"
 import { dispatchAgentAction } from "@/lib/agent/action-dispatch"
@@ -82,11 +83,11 @@ export async function POST(
     auth = await requireAgentAuth(request)
     const body = await readAgentJson(
       request,
-      actionName === "article.media.upload" ? 55 * 1024 * 1024 : undefined,
+      (actionName === "article.media.upload" || actionName === "publishing.local.asset.upload") ? 55 * 1024 * 1024 : undefined,
     )
     const parsed = parseAgentActionInput(actionName, body)
     const dryRun = parsed.dryRun === true
-    const payload = { ...parsed }
+    const payload = await prepareAgentAction(actionName, parsed, auth)
     delete payload.dryRun
     const estimate = estimateAgentAction(actionName, payload)
     requestId = estimate.requestId
@@ -148,16 +149,22 @@ export async function POST(
         status: "succeeded",
         httpStatus: 200,
         estimatedCredits,
-        metadata: { dryRun: true, units: estimate.units, label: estimate.label, readiness },
+        metadata: { dryRun: true, units: estimate.units, label: estimate.label, resources: estimate.resources, billingSource: estimate.billingSource, readiness },
       })
       return agentSuccess({ action: actionName, dryRun: true, estimate, readiness }, auth.traceId, requestId)
+    }
+
+    if ("readOnly" in definition && definition.readOnly) {
+      const dispatched = await dispatchAgentAction({ action: actionName, payload, auth, origin: request.url })
+      await audit({ auth, action: actionName, path, requestId, clientId, teamId, status: "succeeded", httpStatus: dispatched.status, estimatedCredits })
+      return agentSuccess({ action: actionName, estimate, result: dispatched.data }, auth.traceId, requestId, dispatched.status)
     }
 
     const acquired = await acquireAgentActionRequest({
       tokenId: auth.token.id,
       action: actionName,
       requestId: estimate.requestId,
-      payload,
+      payload: { ...parsed, dryRun: undefined },
     })
     if (acquired.status === "conflict") {
       throw new AgentApiError({
@@ -185,7 +192,7 @@ export async function POST(
         status: "succeeded",
         httpStatus: acquired.result.status,
         estimatedCredits,
-        metadata: { replayed: true, units: estimate.units, label: estimate.label },
+        metadata: { replayed: true, units: estimate.units, label: estimate.label, resources: estimate.resources, billingSource: estimate.billingSource },
       })
       return agentSuccess({
         action: actionName,
@@ -201,7 +208,9 @@ export async function POST(
     const budget = await reserveAgentCreditBudget(
       auth,
       estimate.credits,
-      `${actionName}:${estimate.requestId}`,
+      actionName === "workflow.resume" && payload._workflowBudgetRequestId
+        ? `workflow.create:${payload._workflowBudgetRequestId}`
+        : `${actionName}:${estimate.requestId}`,
     )
     releaseBudget = budget.release
     await audit({
@@ -214,7 +223,7 @@ export async function POST(
       status: "accepted",
       httpStatus: 202,
       estimatedCredits,
-      metadata: { units: estimate.units, label: estimate.label, budgetReused: budget.reused },
+      metadata: { units: estimate.units, label: estimate.label, resources: estimate.resources, billingSource: estimate.billingSource, budgetReused: budget.reused },
     })
     const dispatched = await dispatchAgentAction({
       action: actionName,
@@ -246,7 +255,7 @@ export async function POST(
       status: "succeeded",
       httpStatus: dispatched.status,
       estimatedCredits,
-      metadata: { units: estimate.units, label: estimate.label },
+      metadata: { units: estimate.units, label: estimate.label, resources: estimate.resources, billingSource: estimate.billingSource },
     })
     return agentSuccess({
       action: actionName,

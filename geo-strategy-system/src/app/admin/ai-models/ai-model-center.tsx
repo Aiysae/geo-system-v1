@@ -4,29 +4,23 @@ import { useMemo, useState, useTransition } from "react"
 import type { FormEvent } from "react"
 import { useRouter } from "next/navigation"
 import {
-  Bot,
-  BrainCircuit,
   Check,
   ChevronDown,
   CircleAlert,
-  CloudCog,
-  FilePenLine,
-  Gauge,
   KeyRound,
   Loader2,
-  MessageSquareText,
-  PenLine,
   Plus,
   Power,
   RefreshCw,
-  SearchCheck,
   Settings2,
-  Sparkles,
   Trash2,
-  WandSparkles,
   Wifi,
 } from "lucide-react"
-import type { LucideIcon } from "lucide-react"
+import ModelAvatar from "@/components/model-avatar"
+import { ModelIdentity, ProviderIdentity } from "@/components/model-identity"
+import { MODULE_ICONS, type ModuleIconComponent } from "@/components/ui/module-icon"
+import { AI_CREDENTIAL_VENDOR_PRESETS } from "@/lib/ai-credential-presets"
+import { AiCredentialPoolManager } from "./ai-credential-pool-manager"
 import {
   deleteModelConnectionAction,
   saveModelConnectionAction,
@@ -39,6 +33,7 @@ import {
   type ModelCenterActionResult,
 } from "./actions"
 import type { AiProviderPublicSetting } from "@/types/ai-settings"
+import type { AiCredentialPublic, AiCredentialRouteHealth, AiCredentialVendor } from "@/types/ai-credentials"
 import type {
   AiGatewayPreset,
   AiGatewayProviderPublic,
@@ -62,7 +57,7 @@ interface FeatureEntry {
   key: FeatureKey
   label: string
   caption: string
-  icon: LucideIcon
+  icon: ModuleIconComponent
   vendors: AiGatewayVendor[]
 }
 
@@ -76,56 +71,55 @@ const ALL_OFFICIAL_VENDORS: AiGatewayVendor[] = [
 ]
 
 const FEATURES: FeatureEntry[] = [
-  { key: "penetration", label: "渗透率检测", caption: "联网回答与品牌监测", icon: SearchCheck, vendors: ["doubao", "qwen", "hunyuan", "deepseek", "kimi", "ernie"] },
-  { key: "research", label: "独立调研", caption: "市场与竞品资料", icon: BrainCircuit, vendors: ["doubao", "qwen", "hunyuan", "deepseek", "kimi", "ernie"] },
-  { key: "diagnosis", label: "AI 诊断", caption: "诊断与策略建议", icon: Gauge, vendors: ["doubao", "qwen", "hunyuan", "deepseek", "kimi", "ernie"] },
-  { key: "difficulty", label: "难度测评", caption: "行业与执行难度", icon: Sparkles, vendors: ["doubao", "qwen", "hunyuan", "deepseek", "kimi", "ernie"] },
-  { key: "judge", label: "AI 裁判", caption: "品牌与结果结构化", icon: Bot, vendors: ["doubao", "qwen", "hunyuan", "deepseek", "kimi", "ernie"] },
-  { key: "keywords", label: "关键词策略", caption: "关键词与发文策略", icon: WandSparkles, vendors: ["qwen", "doubao", "deepseek"] },
-  { key: "questions", label: "疑问句生成", caption: "意图化问题池", icon: MessageSquareText, vendors: ["qwen", "doubao"] },
-  { key: "article", label: "文章生成", caption: "单篇内容生成", icon: PenLine, vendors: ALL_OFFICIAL_VENDORS },
-  { key: "rewrite", label: "文章改写", caption: "链接读取与原创改写", icon: FilePenLine, vendors: ALL_OFFICIAL_VENDORS },
-  { key: "batch", label: "批量生成", caption: "独立任务批量生产", icon: CloudCog, vendors: ALL_OFFICIAL_VENDORS },
+  { key: "penetration", label: "渗透率检测", caption: "联网回答与品牌监测", icon: MODULE_ICONS.penetration, vendors: ["doubao", "qwen", "hunyuan", "deepseek", "kimi", "ernie"] },
+  { key: "research", label: "独立调研", caption: "市场与竞品资料", icon: MODULE_ICONS.research, vendors: ["doubao", "qwen", "hunyuan", "deepseek", "kimi", "ernie"] },
+  { key: "diagnosis", label: "AI 诊断", caption: "诊断与策略建议", icon: MODULE_ICONS.diagnosis, vendors: ["doubao", "qwen", "hunyuan", "deepseek", "kimi", "ernie"] },
+  { key: "difficulty", label: "难度测评", caption: "行业与执行难度", icon: MODULE_ICONS.difficulty, vendors: ["doubao", "qwen", "hunyuan", "deepseek", "kimi", "ernie"] },
+  { key: "judge", label: "AI 裁判", caption: "品牌与结果结构化", icon: MODULE_ICONS.agent, vendors: ["doubao", "qwen", "hunyuan", "deepseek", "kimi", "ernie"] },
+  { key: "keywords", label: "关键词策略", caption: "关键词与发文策略", icon: MODULE_ICONS.keyword, vendors: ["qwen", "doubao", "deepseek"] },
+  { key: "questions", label: "疑问句生成", caption: "意图化问题池", icon: MODULE_ICONS.keyword, vendors: ["qwen", "doubao"] },
+  { key: "article", label: "文章生成", caption: "单篇内容生成", icon: MODULE_ICONS.article, vendors: ALL_OFFICIAL_VENDORS },
+  { key: "rewrite", label: "文章改写", caption: "链接读取与原创改写", icon: MODULE_ICONS.article, vendors: ALL_OFFICIAL_VENDORS },
+  { key: "batch", label: "批量生成", caption: "独立任务批量生产", icon: MODULE_ICONS.tasks, vendors: ALL_OFFICIAL_VENDORS },
 ]
-
-const VENDOR_MARKS: Record<Exclude<AiGatewayVendor, "relay">, { mark: string; tone: string }> = {
-  openai: { mark: "GPT", tone: "bg-emerald-500 text-white" },
-  anthropic: { mark: "C", tone: "bg-orange-500 text-white" },
-  gemini: { mark: "G", tone: "bg-gradient-to-br from-blue-500 to-fuchsia-500 text-white" },
-  doubao: { mark: "豆", tone: "bg-violet-600 text-white" },
-  qwen: { mark: "Q", tone: "bg-blue-600 text-white" },
-  hunyuan: { mark: "混", tone: "bg-cyan-600 text-white" },
-  deepseek: { mark: "DS", tone: "bg-indigo-600 text-white" },
-  kimi: { mark: "K", tone: "bg-slate-900 text-white" },
-  ernie: { mark: "文", tone: "bg-sky-500 text-white" },
-}
 
 export function AiModelCenter({
   officialPresets,
   relayPresets,
   connections,
   legacySettings,
+  credentials,
+  routeHealth,
 }: {
   officialPresets: AiGatewayPreset[]
   relayPresets: AiGatewayPreset[]
   connections: AiGatewayProviderPublic[]
   legacySettings: AiProviderPublicSetting[]
+  credentials: AiCredentialPublic[]
+  routeHealth: AiCredentialRouteHealth[]
 }) {
   const router = useRouter()
   const [feature, setFeature] = useState<FeatureKey>("all")
+  const [selectedVendor, setSelectedVendor] = useState<AiGatewayVendor | AiCredentialVendor | null>(null)
   const [message, setMessage] = useState<ModelCenterActionResult | null>(null)
   const [working, startTransition] = useTransition()
   const officialConnections = connections.filter(item => item.channel === "official")
   const relayConnections = connections.filter(item => item.channel === "relay")
   const activeFeature = FEATURES.find(item => item.key === feature)
-  const visiblePresets = feature === "all"
-    ? officialPresets
-    : officialPresets.filter(item => activeFeature?.vendors.includes(item.vendor))
-  const configuredCount = officialConnections.filter(item => item.hasApiKey && item.enabled).length
-  const availableModelCount = connections.reduce(
-    (sum, item) => sum + item.models.filter(model => model.enabled && model.status === "available").length,
-    0,
-  )
+  const modelEntries = [
+    ...AI_CREDENTIAL_VENDOR_PRESETS.map(item => ({ vendor: item.vendor, label: item.label })),
+    ...officialPresets
+      .filter(item => !AI_CREDENTIAL_VENDOR_PRESETS.some(preset => preset.vendor === item.vendor))
+      .map(item => ({ vendor: item.vendor, label: item.label })),
+  ]
+  const visibleEntries = feature === "all"
+    ? modelEntries
+    : modelEntries.filter(item => activeFeature?.vendors.some(vendor => vendor === item.vendor))
+
+  function selectFeature(next: FeatureKey) {
+    setFeature(next)
+    setSelectedVendor(null)
+  }
 
   function run(
     action: () => Promise<ModelCenterActionResult>,
@@ -142,100 +136,98 @@ export function AiModelCenter({
 
   return (
     <div className="space-y-6">
-      <section className="overflow-hidden rounded-2xl bg-white shadow-xl shadow-blue-950/8 ring-1 ring-white/80">
-        <div className="bg-gradient-to-r from-[#0958D9] via-[#1677FF] to-[#13C2C2] px-5 py-5 text-white md:px-7">
-          <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-            <div>
-              <div className="text-xs font-semibold text-blue-100">AI MODEL CENTER</div>
-              <h1 className="mt-1 text-2xl font-bold">AI 模型中心</h1>
-              <p className="mt-1 text-sm text-blue-50/90">统一管理官方模型和中转站，按功能快速定位配置入口。</p>
-            </div>
-            <button
-              type="button"
-              disabled={working || connections.length === 0}
-              onClick={() => run(syncAllModelConnectionsAction)}
-              className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-white px-4 text-sm font-semibold text-[#0958D9] shadow-sm transition hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {working ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-              一键更新全部模型
-            </button>
-          </div>
-        </div>
-        <div className="grid grid-cols-3 divide-x divide-slate-100 bg-white px-4 py-4 text-center">
-          <Metric value={`${configuredCount}/9`} label="官方渠道" />
-          <Metric value={String(relayConnections.length)} label="中转站" />
-          <Metric value={String(availableModelCount)} label="可用模型" />
-        </div>
-      </section>
-
-      {message ? (
-        <div className={`flex items-start gap-2 rounded-xl px-4 py-3 text-sm ring-1 ${message.ok ? "bg-emerald-50 text-emerald-800 ring-emerald-200" : "bg-rose-50 text-rose-800 ring-rose-200"}`}>
-          {message.ok ? <Check className="mt-0.5 h-4 w-4 shrink-0" /> : <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />}
-          <span>{message.ok ? message.message : message.error}</span>
-        </div>
-      ) : null}
-
-      <section className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200 md:p-5">
-        <div className="mb-4 flex items-center justify-between gap-3">
+      <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm md:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-semibold text-slate-900">按功能配置</h2>
-            <p className="mt-1 text-xs text-slate-500">点击功能，只显示适合该功能的模型渠道。</p>
+            <h1 className="text-lg font-bold text-slate-900">AI 模型中心</h1>
+            <p className="mt-1 text-xs text-slate-500">点击模型查看配置、账号数量和检测详情，再次点击可收起。</p>
           </div>
-          {feature !== "all" ? (
-            <button type="button" onClick={() => setFeature("all")} className="text-xs font-medium text-[#1677FF] hover:text-[#0958D9]">
-              显示全部
-            </button>
-          ) : null}
+          <button
+            type="button"
+            disabled={working || connections.length === 0}
+            onClick={() => run(syncAllModelConnectionsAction)}
+            className="inline-flex h-9 items-center justify-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 text-xs font-semibold text-[#0958D9] transition-colors hover:bg-blue-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {working ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+            一键更新全部模型
+          </button>
         </div>
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
-          {FEATURES.map(item => {
-            const Icon = item.icon
-            const selected = feature === item.key
+        <details className="mt-4">
+          <summary className="w-fit cursor-pointer text-xs font-medium text-slate-500">
+            按功能筛选{activeFeature ? ` · ${activeFeature.label}` : " · 全部模型"}
+          </summary>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" onClick={() => selectFeature("all")} aria-pressed={feature === "all"} className={`rounded-lg border px-3 py-2 text-xs font-medium ${feature === "all" ? "border-blue-300 bg-blue-50 text-blue-700" : "border-slate-200 text-slate-600 hover:bg-slate-50"}`}>
+              全部模型
+            </button>
+            {FEATURES.map(item => {
+              const Icon = item.icon
+              return (
+                <button key={item.key} type="button" title={item.caption} aria-pressed={feature === item.key} onClick={() => selectFeature(item.key)} className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium ${feature === item.key ? "border-blue-300 bg-blue-50 text-blue-700" : "border-slate-200 text-slate-600 hover:bg-slate-50"}`}>
+                  <Icon className="h-3.5 w-3.5" />
+                  {item.label}
+                </button>
+              )
+            })}
+          </div>
+        </details>
+        <div className="mt-4 grid grid-cols-3 gap-2 sm:grid-cols-6 xl:grid-cols-12" aria-label="选择 AI 模型">
+          {visibleEntries.map(item => {
+            const selected = selectedVendor === item.vendor
             return (
               <button
                 type="button"
-                key={item.key}
-                onClick={() => setFeature(item.key)}
-                className={`flex min-h-16 items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition ${selected ? "border-[#1677FF] bg-blue-50 shadow-sm" : "border-slate-200 bg-white hover:border-blue-300 hover:bg-slate-50"}`}
+                key={item.vendor}
+                id={`model-trigger-${item.vendor}`}
+                title={item.label}
+                aria-label={`${item.label}配置与账号`}
+                aria-expanded={selected}
+                aria-controls={`model-details-${item.vendor}`}
+                onClick={() => setSelectedVendor(selected ? null : item.vendor)}
+                className={`flex min-w-0 flex-col items-center justify-center gap-1.5 rounded-lg border px-2 py-3 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 motion-safe:active:scale-[0.97] ${selected ? "border-[#1677FF] bg-blue-50" : "border-slate-200 bg-white hover:border-blue-300 hover:bg-slate-50"}`}
               >
-                <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${selected ? "bg-[#1677FF] text-white" : "bg-slate-100 text-slate-600"}`}>
-                  <Icon className="h-4 w-4" />
-                </span>
-                <span className="min-w-0">
-                  <span className="block text-sm font-semibold text-slate-900">{item.label}</span>
-                  <span className="mt-0.5 block truncate text-[11px] text-slate-500">{item.caption}</span>
-                </span>
+                <ModelAvatar model={item.vendor} label={item.label} size="lg" decorative />
+                <span className="max-w-full truncate text-xs font-semibold text-slate-700">{item.label.split(/[／/（]/)[0].trim()}</span>
               </button>
             )
           })}
         </div>
       </section>
 
-      <section>
-        <div className="mb-3 flex items-end justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-bold text-slate-900">{activeFeature ? `${activeFeature.label} · 推荐渠道` : "官方模型"}</h2>
-            <p className="mt-1 text-xs text-slate-500">官方渠道只需填写 API Key；保存后可同步并选择具体模型。</p>
+      {message ? (
+        <div role="status" className={`flex items-start gap-2 rounded-xl px-4 py-3 text-sm ring-1 ${message.ok ? "bg-emerald-50 text-emerald-800 ring-emerald-200" : "bg-rose-50 text-rose-800 ring-rose-200"}`}>
+          {message.ok ? <Check className="mt-0.5 h-4 w-4 shrink-0" /> : <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />}
+          <span>{message.ok ? message.message : message.error}</span>
+        </div>
+      ) : null}
+
+      {modelEntries.map(item => {
+        const preset = officialPresets.find(preset => preset.vendor === item.vendor)
+        const credentialPreset = AI_CREDENTIAL_VENDOR_PRESETS.find(preset => preset.vendor === item.vendor)
+        return (
+          <div key={item.vendor} id={`model-details-${item.vendor}`} role="region" aria-labelledby={`model-trigger-${item.vendor}`} hidden={selectedVendor !== item.vendor} className="space-y-4">
+            {preset ? (
+              <div className="space-y-2">
+                <h2 className="text-sm font-semibold text-slate-700">{item.label} · 官方渠道配置</h2>
+                <ConnectionCard
+                  preset={preset}
+                  connection={officialConnections.find(connection => connection.vendor === item.vendor)}
+                  legacySetting={legacySettings.find(setting => setting.key === item.vendor)}
+                  working={working}
+                  run={run}
+                />
+              </div>
+            ) : null}
+            {credentialPreset ? (
+              <AiCredentialPoolManager
+                vendor={credentialPreset.vendor}
+                credentials={credentials.filter(credential => credential.vendor === item.vendor)}
+                routeHealth={routeHealth}
+              />
+            ) : null}
           </div>
-          <span className="hidden text-xs text-slate-400 sm:inline">{visiblePresets.length} 个渠道</span>
-        </div>
-        <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
-          {visiblePresets.map(preset => (
-            <ConnectionCard
-              key={preset.key}
-              preset={preset}
-              connection={officialConnections.find(item => item.vendor === preset.vendor)}
-              legacySetting={legacySettings.find(item => item.key === preset.vendor)}
-              working={working}
-              run={run}
-            />
-          ))}
-        </div>
-        <div className="mt-4 flex items-start gap-2 rounded-xl bg-cyan-50 px-4 py-3 text-xs leading-relaxed text-cyan-900 ring-1 ring-cyan-200">
-          <Wifi className="mt-0.5 h-4 w-4 shrink-0" />
-          <p>网站服务器不会使用你电脑上的 VPN。海外官方接口无法连通时，请在下方配置可从中国大陆访问的中转站。</p>
-        </div>
-      </section>
+        )
+      })}
 
       <RelaySection
         presets={relayPresets}
@@ -243,15 +235,6 @@ export function AiModelCenter({
         working={working}
         run={run}
       />
-    </div>
-  )
-}
-
-function Metric({ value, label }: { value: string; label: string }) {
-  return (
-    <div>
-      <div className="font-mono text-xl font-bold text-slate-900">{value}</div>
-      <div className="mt-0.5 text-[11px] text-slate-500">{label}</div>
     </div>
   )
 }
@@ -283,7 +266,6 @@ function ConnectionCard({
     connection?.primaryModel
       && connection.models.some(model => model.id === connection.primaryModel && model.status === "removed"),
   )
-  const mark = preset.vendor === "relay" ? { mark: "API", tone: "bg-cyan-600 text-white" } : VENDOR_MARKS[preset.vendor]
   const configured = Boolean(connection?.hasApiKey)
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -310,7 +292,7 @@ function ConnectionCard({
       <div className="p-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
-            <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${mark.tone}`}>{mark.mark}</span>
+            <ModelAvatar model={preset.vendor} label={connection?.name || preset.label} size="lg" decorative />
             <div className="min-w-0">
               <h3 className="truncate text-sm font-bold text-slate-900">{connection?.name || preset.label}</h3>
               <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -347,6 +329,15 @@ function ConnectionCard({
                   <option key={model.id} value={model.id}>{model.displayName}</option>
                 ))}
               </select>
+              {connection.primaryModel ? (
+                <ModelIdentity
+                  model={connection.primaryModel}
+                  provider={connection.vendor}
+                  label={availableModels.find(model => model.id === connection.primaryModel)?.displayName || connection.primaryModel}
+                  className="mt-2 text-[11px] text-slate-600"
+                  textClassName="break-all"
+                />
+              ) : null}
             </label>
             <button
               type="button"
@@ -488,7 +479,7 @@ function ModelList({
               onChange={event => run(() => toggleConnectionModelAction(connection.id, model.id, event.target.checked))}
               className="h-4 w-4 rounded border-slate-300 text-[#1677FF]"
             />
-            <span className="min-w-0 flex-1 break-all text-slate-700">{model.displayName}</span>
+            <ModelIdentity model={model.id} provider={connection.vendor} label={model.displayName} className="flex-1 text-slate-700" textClassName="break-all" />
             {model.id === connection.primaryModel ? <span className="text-[10px] text-[#1677FF]">主模型</span> : null}
           </label>
         ))}
@@ -512,6 +503,7 @@ function RelaySection({
   run: RunAction
 }) {
   const [creating, setCreating] = useState(false)
+  const [selectedConnectionId, setSelectedConnectionId] = useState<string | null>(null)
   const [presetKey, setPresetKey] = useState(presets[0]?.key || "bai")
   const selectedPreset = presets.find(item => item.key === presetKey) || presets[0]
   const [name, setName] = useState(selectedPreset?.label || "")
@@ -550,7 +542,10 @@ function RelaySection({
           <h2 className="text-lg font-bold text-slate-900">中转站</h2>
           <p className="mt-1 text-xs text-slate-500">填写中转站地址和 API Key，即可同步并使用其模型。</p>
         </div>
-        <button type="button" onClick={() => setCreating(value => !value)} className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white transition hover:bg-slate-700">
+        <button type="button" onClick={() => {
+          setCreating(value => !value)
+          setSelectedConnectionId(null)
+        }} className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white transition hover:bg-slate-700">
           <Plus className="h-3.5 w-3.5" />
           添加中转站
         </button>
@@ -562,6 +557,7 @@ function RelaySection({
             <select value={presetKey} onChange={event => changePreset(event.target.value)} className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none focus:border-[#1677FF]">
               {presets.map(preset => <option key={preset.key} value={preset.key}>{preset.label}</option>)}
             </select>
+            <ProviderIdentity provider={selectedPreset.vendor} label={selectedPreset.label} className="mt-2 text-[11px] text-slate-600" />
           </label>
           <label className="text-xs font-medium text-slate-700">显示名称
             <input value={name} onChange={event => setName(event.target.value)} className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none focus:border-[#1677FF]" />
@@ -586,14 +582,33 @@ function RelaySection({
       ) : null}
 
       {connections.length === 0 ? (
-        <div className="mt-4 rounded-xl border border-dashed border-slate-200 py-8 text-center text-sm text-slate-500">暂未添加中转站</div>
+        <p className="mt-3 text-xs text-slate-400">暂未添加中转站</p>
       ) : (
-        <div className="mt-4 grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
+        <>
+          <div className="mt-4 flex flex-wrap gap-2" aria-label="选择中转站">
+            {connections.map(connection => (
+              <button
+                key={connection.id}
+                type="button"
+                id={`relay-trigger-${connection.id}`}
+                aria-expanded={selectedConnectionId === connection.id}
+                aria-controls={`relay-details-${connection.id}`}
+                onClick={() => {
+                  setSelectedConnectionId(selectedConnectionId === connection.id ? null : connection.id)
+                  setCreating(false)
+                }}
+                className={`inline-flex min-h-11 items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 motion-safe:active:scale-[0.97] ${selectedConnectionId === connection.id ? "border-blue-500 bg-blue-50 text-blue-700" : "border-slate-200 text-slate-700 hover:border-blue-300 hover:bg-slate-50"}`}
+              >
+                <ModelAvatar model={connection.vendor} label={connection.name} size="md" decorative />
+                <span className="max-w-48 truncate">{connection.name}</span>
+              </button>
+            ))}
+          </div>
           {connections.map(connection => {
             const preset = presets.find(item => item.key === connection.preset) || presets[presets.length - 1]
             if (!preset) return null
             return (
-              <div key={connection.id} className="relative">
+              <div key={connection.id} id={`relay-details-${connection.id}`} role="region" aria-labelledby={`relay-trigger-${connection.id}`} hidden={selectedConnectionId !== connection.id} className="relative mt-4">
                 <ConnectionCard preset={preset} connection={connection} working={working} run={run} />
                 <button
                   type="button"
@@ -609,7 +624,7 @@ function RelaySection({
               </div>
             )
           })}
-        </div>
+        </>
       )}
     </section>
   )

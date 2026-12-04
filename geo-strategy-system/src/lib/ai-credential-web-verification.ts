@@ -134,9 +134,9 @@ export async function verifyAiCredentialWeb(
             apiKey: credential.apiKey,
             model,
             timeout: 120,
-            extra: credential.vendor === "qwen" || credential.vendor === "ernie"
-              ? { enableSearch: true }
-              : undefined,
+            extra: credential.vendor === "ernie"
+              ? { enableSearch: true, penetrationSearchProvider: "baidu" }
+              : credential.vendor === "qwen" ? { enableSearch: true } : undefined,
           },
           onSearchSources: event => {
             searchExecuted ||= event.searchExecuted === true || event.sources.length > 0

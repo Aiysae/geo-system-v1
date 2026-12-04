@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 const fs = require("fs");
 const path = require("path");
+const { pm2WebProcess } = require("./scripts/official-auth/web-runtime.cjs");
 
 const parentDir = path.dirname(__dirname);
 const envFileCandidates = [
@@ -38,8 +39,14 @@ function loadEnvFile(file) {
     }, {});
 }
 
-const fileEnv = loadEnvFile(envFile);
-const publisherDataDir = fileEnv.LOCAL_PUBLISHER_DATA_DIR || path.join(__dirname, ".data/local-publishing");
+// Staged releases carry the exact shell-resolved environment that passed
+// readiness. Do not reinterpret quotes, expansions, or unset statements.
+const fileEnv = process.env.GEO_DEPLOY_RESOLVED_ENV === "1" ? process.env : loadEnvFile(envFile);
+const sharedAppData = process.env.GEO_SHARED_APP_DATA_DIR;
+const publisherDataDir = fileEnv.LOCAL_PUBLISHER_DATA_DIR || path.join(
+  sharedAppData && path.isAbsolute(sharedAppData) ? sharedAppData : path.join(__dirname, ".data"),
+  "local-publishing",
+);
 const publisherSocket = fileEnv.GEO_LOCAL_PUBLISHING === "1"
   ? fileEnv.LOCAL_PUBLISHER_SOCKET || path.join(publisherDataDir, "publisher.sock")
   : undefined;
@@ -70,8 +77,7 @@ module.exports = {
     {
       name: "geo-system",
       cwd: __dirname,
-      script: "npm",
-      args: "start",
+      ...pm2WebProcess({ ...process.env, ...fileEnv }, __dirname),
       instances: 1,
       exec_mode: "fork",
       autorestart: true,
@@ -80,7 +86,7 @@ module.exports = {
         ...fileEnv,
         NODE_ENV: "production",
         PORT: "3000",
-        LOCAL_PUBLISHER_SOCKET: publisherSocket,
+        ...(publisherSocket ? { LOCAL_PUBLISHER_SOCKET: publisherSocket, LOCAL_PUBLISHER_DATA_DIR: publisherDataDir } : {}),
         TASK_QUEUE_BACKEND: taskQueueBackend,
       },
     },
@@ -100,6 +106,7 @@ module.exports = {
         TASK_QUEUE_BACKEND: taskQueueBackend,
         TASK_WORKER_CONCURRENCY: fileEnv.TASK_WORKER_CONCURRENCY || "4",
         TASK_WORKER_GENERATION_CONCURRENCY: fileEnv.TASK_WORKER_GENERATION_CONCURRENCY || "4",
+        ...(publisherSocket ? { LOCAL_PUBLISHER_SOCKET: publisherSocket } : {}),
       },
     },
   ],

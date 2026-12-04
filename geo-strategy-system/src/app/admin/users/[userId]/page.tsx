@@ -1,4 +1,5 @@
 import { notFound, redirect } from "next/navigation"
+import Link from "next/link"
 import {
   Building2,
   CalendarClock,
@@ -99,7 +100,7 @@ export default async function AdminUserDetailPage({ params }: PageProps) {
           <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-50 ring-1 ring-rose-200">
             <ShieldCheck className="h-7 w-7 text-rose-500" />
           </div>
-          <h1 className="text-lg font-bold text-slate-900">无权限访问</h1>
+          <h1 className="geo-display-title text-lg font-bold text-slate-900">无权限访问</h1>
           <p className="mt-2 text-sm leading-relaxed text-slate-500">该页面仅限管理员访问。</p>
         </div>
       </div>
@@ -228,6 +229,11 @@ export default async function AdminUserDetailPage({ params }: PageProps) {
               </span>
             )}
           </div>
+          {!clientLink && user.status === "active" && !user.managedByUserId && (
+            <Link href={`/admin/users/${encodeURIComponent(user.id)}/premium`} className="mb-4 inline-flex rounded-md border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-700">
+              为该主账号的品牌开通 GEO 高级版
+            </Link>
+          )}
           <ClientAccountForm
             userId={user.id}
             options={clientOptions}

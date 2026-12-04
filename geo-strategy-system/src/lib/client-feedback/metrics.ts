@@ -1,11 +1,13 @@
 import "server-only"
 
 import { listPenetrationHistoryRecords } from "@/lib/penetration/history-store"
+import { distinctPenetrationQuestions } from "@/lib/penetration/user-location"
 import { shanghaiDateOnly } from "@/lib/client-feedback/store"
 import type { PenetrationHistoryListItem } from "@/types"
 import type {
   ClientFeedbackMetricOption,
   ClientFeedbackMetricSelectionMode,
+  ClientFeedbackMetricSnapshot,
   ClientFeedbackPeriod,
 } from "@/types/client-feedback"
 
@@ -38,6 +40,7 @@ export function usableFeedbackMetricRecord(record: PenetrationHistoryListItem): 
 export async function listClientFeedbackHistory(
   ownerUserId: string,
   clientId: string,
+  options: { includeRerunReportScope?: boolean } = {},
 ): Promise<{ items: PenetrationHistoryListItem[]; truncated: boolean }> {
   const items: PenetrationHistoryListItem[] = []
   let truncated = false
@@ -46,6 +49,7 @@ export async function listClientFeedbackHistory(
       clientId,
       page,
       pageSize: HISTORY_PAGE_SIZE,
+      includeRerunReportScope: options.includeRerunReportScope,
     })
     items.push(...result.items.filter(usableFeedbackActionRecord))
     if (!result.hasMore) break
@@ -60,24 +64,30 @@ export async function listClientFeedbackHistory(
   }
 }
 
-export function metricOption(record: PenetrationHistoryListItem): ClientFeedbackMetricOption {
+export function metricSnapshot(record: PenetrationHistoryListItem) {
+  const scope = record.rerunReportScope
   return {
     historyRecordId: record.id,
-    status: record.status === "partial" ? "partial" : "succeeded",
-    // A single-model re-run saves the whole report, so it reads as a full run.
-    operation: record.operation === "append" ? "append" : "replace",
-    subjectName: record.summary.ourBrand,
     penetrationRate: record.summary.penetrationRate,
     balancedPenetrationRate: record.summary.balancedPenetrationRate ?? null,
-    modelCount: record.summary.modelCount,
-    questionCount: record.summary.questionCount,
-    completedSlots: record.summary.completedSlots,
-    totalSlots: record.summary.totalSlots,
+    modelCount: scope?.models.length ?? record.summary.modelCount,
+    questionCount: scope ? distinctPenetrationQuestions(scope.questions).length : record.summary.questionCount,
+    completedSlots: scope?.completedSlots ?? record.summary.completedSlots,
+    totalSlots: scope ? Math.max(scope.completedSlots, scope.plannedSlots ?? 0) : record.summary.totalSlots,
     sourceCount: record.summary.sourceCount,
     uniqueSourceCount: record.summary.uniqueSourceCount || 0,
     uniqueDomainCount: record.summary.uniqueDomainCount || 0,
     sampleConfidence: record.summary.sampleConfidence,
     completedAt: feedbackHistoryTime(record),
+  } satisfies ClientFeedbackMetricSnapshot
+}
+
+export function metricOption(record: PenetrationHistoryListItem): ClientFeedbackMetricOption {
+  return {
+    ...metricSnapshot(record),
+    status: record.status === "partial" ? "partial" : "succeeded",
+    operation: record.operation === "append" ? "append" : "replace",
+    subjectName: record.summary.ourBrand,
   }
 }
 

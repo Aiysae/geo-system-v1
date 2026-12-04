@@ -76,9 +76,10 @@
   --gradient-diamond: linear-gradient(115deg, #2f54eb 0%, #1677ff 52%, #00c8ff 100%);
   --gradient-success: linear-gradient(135deg, #16c79a 0%, #13c2c2 100%);
   --gradient-warm: linear-gradient(135deg, #ffb020 0%, #ff5b6e 100%);
+  --geo-diamond-chrome: linear-gradient(115deg, rgb(3 12 37 / 80%), rgb(7 30 71 / 72%)), url("/brand/blue-diamond-hero-v2.png");
 
   --font-ui: "Geo Sans SC", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
-  --font-display: "Geo Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-display: var(--font-brand);
   --font-brand: "Kaiti SC", "STKaiti", "KaiTi", "楷体", "Geo Sans SC", serif;
   --font-data: "SFMono-Regular", "SF Mono", "Cascadia Code", Consolas, monospace;
 }
@@ -137,18 +138,12 @@ select {
 
 .geo-display-title {
   font-family: var(--font-display);
-  font-weight: 700;
+  font-weight: 500;
   letter-spacing: 0;
 }
 
 .geo-brand-title {
-  font-family: var(--font-ui);
-  font-weight: 700;
-  letter-spacing: 0;
-}
-
-.geo-brand-script {
-  font-family: var(--font-brand);
+  font-family: var(--font-display);
   font-weight: 500;
   letter-spacing: 0;
 }
@@ -159,17 +154,113 @@ select {
   letter-spacing: 0;
 }
 
-.geo-module-icon {
-  display: inline-flex;
-  height: 2.5rem;
-  width: 2.5rem;
+/* Every functional entry uses the same finished 3D App artwork. */
+.geo-business-icon {
   flex-shrink: 0;
+  overflow: hidden;
+  border-radius: 24%;
+  vertical-align: middle;
+}
+
+.geo-module-badge {
+  --app-primary: #2475ff;
+  --app-secondary: #47c4ff;
+  --app-accent: #ffad32;
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  width: 2.5rem;
+  height: 2.5rem;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  border-radius: 0.5rem;
-  color: white;
-  background: var(--gradient-accent);
-  box-shadow: 0 12px 26px -16px rgba(9, 88, 217, 0.68);
+  overflow: visible;
+  border-radius: 27%;
+  transition: transform 220ms cubic-bezier(.22, 1, .36, 1);
+}
+
+/* The ceramic tile is in the image; interaction adds only a soft edge glow. */
+.geo-module-badge::before,
+.geo-model-avatar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 220ms cubic-bezier(.22, 1, .36, 1);
+}
+
+.geo-module-badge::before {
+  inset: 16% 10% 4%;
+  background: linear-gradient(125deg, var(--app-secondary), var(--app-primary) 48%, var(--app-accent));
+  filter: blur(6px);
+}
+
+.geo-module-badge > svg {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+.geo-module-badge[data-size="sm"] { width: 1.875rem; height: 1.875rem; }
+.geo-module-badge[data-size="lg"] { width: 3rem; height: 3rem; }
+
+/* Brand artwork stays unchanged, on a quieter white App tile. */
+.geo-model-avatar {
+  --model-tint: #5275a6;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: linear-gradient(145deg, #fff 45%, #f1f5fb);
+  box-shadow: inset 0 0 0 1px rgb(148 163 184 / 22%), 0 2px 4px -2px rgb(15 23 42 / 20%);
+  transition: transform 220ms cubic-bezier(.22, 1, .36, 1);
+}
+.geo-model-avatar::before {
+  background: linear-gradient(135deg, #fff 20%, color-mix(in srgb, var(--model-tint) 18%, #fff));
+}
+.geo-model-avatar[data-model-brand="doubao"],
+.geo-model-avatar[data-model-brand="anthropic"] { --model-tint: #c77952; }
+.geo-model-avatar[data-model-brand="deepseek"],
+.geo-model-avatar[data-model-brand="zhipu"] { --model-tint: #4168df; }
+.geo-model-avatar[data-model-brand="qwen"],
+.geo-model-avatar[data-model-brand="gemini"] { --model-tint: #8162df; }
+.geo-model-avatar[data-model-brand="hunyuan"],
+.geo-model-avatar[data-model-brand="openai"] { --model-tint: #279d80; }
+.geo-model-avatar[data-model-brand="minimax"] { --model-tint: #d86186; }
+.geo-model-avatar > :is(img, svg) { position: relative; }
+
+/* Fine pointers get a gentle lift; touch devices have no sticky hover. */
+@media (hover: hover) and (pointer: fine) {
+  :is(.geo-module-badge, .geo-model-avatar):hover,
+  :where(a, button, summary, label):where(:not(:disabled):not([aria-disabled="true"]):not(:has(:disabled))):hover :is(.geo-module-badge, .geo-model-avatar) {
+    transform: translateY(-1px);
+  }
+  :is(.geo-module-badge, .geo-model-avatar):hover::before,
+  :where(a, button, summary, label):where(:not(:disabled):not([aria-disabled="true"]):not(:has(:disabled))):hover :is(.geo-module-badge, .geo-model-avatar)::before {
+    opacity: 1;
+  }
+}
+
+/* Keyboard feedback is immediate and never replaces the control's focus ring. */
+:where(a, button, summary, label):focus-visible :is(.geo-module-badge, .geo-model-avatar)::before {
+  opacity: 1;
+  transition: none;
+}
+:is(button:disabled, [aria-disabled="true"], label:has(:disabled)) :is(.geo-module-badge, .geo-model-avatar),
+:is(.geo-module-badge, .geo-model-avatar)[aria-disabled="true"] {
+  transform: none;
+}
+:is(button:disabled, [aria-disabled="true"], label:has(:disabled)) :is(.geo-module-badge, .geo-model-avatar)::before,
+:is(.geo-module-badge, .geo-model-avatar)[aria-disabled="true"]::before {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .geo-module-badge, .geo-model-avatar {
+    transition: none;
+    transform: none !important;
+  }
+  .geo-module-badge::before, .geo-model-avatar::before { transition: none; }
 }
 
 .geo-section-panel {
@@ -179,13 +270,27 @@ select {
   box-shadow: var(--geo-shadow);
 }
 
-.geo-client-banner {
-  background: var(--gradient-hero);
+.geo-diamond-sidebar {
+  background: #061333;
+  background-image: var(--geo-diamond-chrome);
+  background-size: cover;
+  background-position: 68% center;
+}
+
+.geo-diamond-topbar {
+  background: #061333;
+  background-image: var(--geo-diamond-chrome);
+  background-size: cover;
+  background-position: center 42%;
 }
 
 .geo-utility-header {
   border-color: rgba(186, 224, 255, 0.16) !important;
-  background: rgba(0, 29, 102, 0.96) !important;
+  background-color: #061333 !important;
+  background-image: var(--geo-diamond-chrome) !important;
+  background-position: center 42% !important;
+  background-size: cover !important;
+  background-repeat: no-repeat !important;
   color: #ffffff;
   box-shadow: 0 12px 30px -24px rgba(0, 29, 102, 0.88) !important;
 }
@@ -286,12 +391,6 @@ select {
   box-shadow: 0 12px 30px -28px rgba(23, 59, 102, 0.34);
 }
 
-.geo-dark-panel {
-  background: linear-gradient(145deg, #001b4d 0%, #002c70 58%, #003b8f 100%);
-  border: 1px solid rgba(145, 202, 255, 0.2);
-  box-shadow: 0 18px 40px -28px rgba(0, 29, 102, 0.74);
-}
-
 .geo-section-kicker {
   color: var(--geo-text-secondary);
   font-size: 11px;
@@ -302,10 +401,6 @@ select {
 .geo-table-head {
   background: #eaf3ff;
   color: #3f5f86;
-}
-
-.geo-heat-row {
-  background-image: linear-gradient(90deg, rgba(22, 119, 255, 0.09), rgba(255, 255, 255, 0));
 }
 
 .geo-app-surface {
@@ -416,8 +511,9 @@ select {
 
 .geo-module-title {
   color: var(--geo-text);
+  font-family: var(--font-display);
   font-size: 1rem;
-  font-weight: 700;
+  font-weight: 500;
   line-height: 1.4;
 }
 
@@ -539,22 +635,6 @@ select {
   text-align: center;
 }
 
-.geo-compact-stack {
-  display: grid;
-  gap: 0.75rem;
-}
-
-.geo-equal-grid {
-  display: grid;
-  grid-auto-rows: 1fr;
-  gap: 1rem;
-}
-
-.geo-equal-grid > * {
-  min-width: 0;
-  height: 100%;
-}
-
 .geo-auth-bg {
   position: relative;
   isolation: isolate;
@@ -576,9 +656,6 @@ select {
 }
 
 @media (min-width: 768px) {
-  .geo-equal-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 @media (max-width: 639px) {

@@ -1,5 +1,6 @@
 import "server-only"
 
+import { normalizePenetrationSamplesPerQuestion } from "@/lib/penetration/user-location"
 import * as z from "zod/v4"
 import { estimateBackgroundJob, isBackgroundJobKind } from "@/lib/background-job-definitions"
 import { estimateQuestionJobCredits } from "@/lib/geo-strategy/question-jobs"
@@ -17,6 +18,8 @@ import type {
   BackgroundJobKind,
 } from "@/types"
 import type { TaskCenterSource } from "@/types/task-center"
+import { BUSINESS_AGENT_ACTIONS, estimateBusinessAgentAction, isBusinessAgentAction } from "./business-actions"
+import { WORKFLOW_AGENT_ACTIONS, estimateWorkflowAgentAction, isWorkflowAgentAction } from "./workflow-actions"
 
 type JsonSchema = Record<string, unknown>
 
@@ -36,7 +39,7 @@ export type AgentActionDefinition = {
   inputSchema: JsonSchema
 }
 
-type AgentActionRegistryEntry = Omit<AgentActionDefinition, "name" | "inputSchema"> & {
+export type AgentActionRegistryEntry = Omit<AgentActionDefinition, "name" | "inputSchema"> & {
   schema: z.ZodType
   operationScope?: AgentScope
 }
@@ -49,6 +52,8 @@ export type AgentActionEstimate = {
   clientId: string
   teamId?: string
   requestId: string
+  resources?: { credits: number; news: number; commercial: number }
+  billingSource?: "premium"
 }
 
 const requestIdSchema = z.string()
@@ -77,12 +82,25 @@ const penetrationSchema = z.looseObject({
   competitors: z.array(z.string().min(1)).max(200).optional().default([]),
   questions: z.array(z.string().min(1)).min(1).max(600),
   questionIntents: z.array(z.string()).max(600).optional(),
-  models: z.array(modelSchema).min(1).max(6),
-  operation: z.enum(["replace", "append"]).optional().default("replace"),
+  models: z.array(modelSchema).min(1).max(7),
+  operation: z.enum(["replace", "append", "model_rerun", "question_rerun"]).optional().default("replace"),
+  rerunMode: z.enum(["overwrite", "compare"]).optional().default("compare"),
+  userLocation: z.object({ region: z.string().max(20).optional(), city: z.string().max(20).optional() }).optional(),
+  samplesPerQuestion: z.number().int().min(1).max(3).optional(),
   slotSelection: z.array(z.object({
     model: modelSchema,
     questionIndex: z.number().int().min(0),
   })).optional(),
+}).superRefine((value, context) => {
+  if (value.slotSelection && (value.operation !== "append" || value.slotSelection.length === 0)) {
+    context.addIssue({ code: "custom", path: ["slotSelection"], message: "槽位重试须使用 append 并提供至少一个槽位" })
+  }
+  if (value.operation === "model_rerun" && new Set(value.models).size !== 1) {
+    context.addIssue({ code: "custom", path: ["models"], message: "单模型重新检测一次只能选择一个模型" })
+  }
+  if (value.operation === "question_rerun" && value.questions.length !== 1) {
+    context.addIssue({ code: "custom", path: ["questions"], message: "单句重新检测一次只能选择一个疑问句" })
+  }
 })
 
 const penetrationQuestionCategorySchema = z.enum([
@@ -139,7 +157,7 @@ const penetrationAutomationSaveSchema = z.looseObject({
     question: z.string().min(1).max(2_000),
     category: penetrationQuestionCategorySchema,
   })).max(600).optional(),
-  models: z.array(modelSchema).min(1).max(6).optional(),
+  models: z.array(modelSchema).min(1).max(7).optional(),
   status: z.enum(["active", "paused"]).optional().default("active"),
 })
 
@@ -191,6 +209,7 @@ const backgroundSchema = z.looseObject({
     "knowledgeImport",
     "keywordAdvantages",
     "keywordStrategy",
+    "keywordTitles",
     "keywordWebsitePrompt",
   ]),
   payload: z.record(z.string(), z.unknown()).describe("兼容旧版后台任务参数；新接入应优先使用对应的专用动作"),
@@ -259,6 +278,7 @@ const articleBatchSchema = z.looseObject({
     advantages: z.string().optional(),
     comparisonBrands: z.array(z.unknown()).optional(),
     audience: z.string().optional(),
+    audiencePersonaId: z.string().min(1).max(140).optional(),
     extraRequirements: z.string().optional(),
     videoScriptConfig: articleVideoScriptConfigSchema.optional(),
   }),
@@ -474,6 +494,7 @@ const articleGenerationSchema = z.looseObject({
   methodology: z.unknown().optional(),
   knowledgeAssetIds: z.array(z.string().max(140)).max(30).optional(),
   audience: z.string().max(800).optional(),
+  audiencePersonaId: z.string().min(1).max(140).optional(),
   extraRequirements: z.string().max(2_000).optional(),
   videoScriptConfig: articleVideoScriptConfigSchema.optional(),
 })
@@ -876,6 +897,7 @@ const articleProductionListSchema = z.looseObject({
 })
 const articleProductionRunSchema = z.looseObject({
   ...clientContextShape,
+  audiencePersonaId: z.string().min(1).max(140).optional(),
   dateFrom: publishingDateSchema,
   dateTo: publishingDateSchema,
   platformKeys: z.array(z.string().min(1).max(160)).max(100).optional().default([]),
@@ -918,6 +940,124 @@ const knowledgeCommitSchema = z.looseObject({
 })
 
 export const AGENT_ACTION_REGISTRY = {
+  ...BUSINESS_AGENT_ACTIONS,
+  ...WORKFLOW_AGENT_ACTIONS,
+  "penetration.history.list": {
+    mcpTool: "shitu_penetration_history_list", title: "读取检测历史", description: "读取检测历史",
+    module: "penetration", requiredScope: "penetration.view", idempotent: true, billable: false,
+    readOnly: true,
+    schema: z.object({ ...clientContextShape, page: z.number().int().min(1).optional(), pageSize: z.number().int().min(1).max(50).optional(), days: z.number().int().min(1).optional(), status: z.enum(["succeeded","partial","cancelled","failed"]).optional() }),
+  },
+  "penetration.history.get": {
+    mcpTool: "shitu_penetration_history_get", title: "读取历史报告及原始回答", description: "读取历史报告及原始回答",
+    module: "penetration", requiredScope: "penetration.view", idempotent: true, billable: false,
+    readOnly: true,
+    schema: z.object({ ...clientContextShape,historyId: z.string().min(1).max(240), view: z.enum(["full","overview","answers"]).optional(), model: modelSchema.optional() }),
+  },
+  "penetration.history.delete": {
+    mcpTool: "shitu_penetration_history_delete", title: "删除检测历史", description: "删除检测历史",
+    module: "penetration", requiredScope: "penetration.manage", idempotent: true, billable: false,
+    destructive: true,
+    schema: z.object({ ...clientContextShape,historyId: z.string().min(1).max(240) }),
+  },
+  "penetration.share.list": {
+    mcpTool: "shitu_penetration_share_list", title: "读取检测分享", description: "读取检测分享",
+    module: "penetration", requiredScope: "penetration.execute", idempotent: true, billable: false,
+    readOnly: true,
+    schema: z.object({ ...clientContextShape }),
+  },
+  "penetration.share.create": {
+    mcpTool: "shitu_penetration_share_create", title: "创建检测分享", description: "创建检测分享",
+    module: "penetration", requiredScope: "penetration.execute", idempotent: true, billable: false,
+    schema: z.object({ ...clientContextShape }),
+  },
+  "penetration.share.delete": {
+    mcpTool: "shitu_penetration_share_delete", title: "撤销检测分享", description: "撤销检测分享",
+    module: "penetration", requiredScope: "penetration.execute", idempotent: true, billable: false,
+    destructive: true,
+    schema: z.object({ ...clientContextShape, token: z.string().min(1).max(240) }),
+  },
+  "penetration.exclusions.update": {
+    mcpTool: "shitu_penetration_exclusions_update", title: "排除或恢复客户竞品", description: "排除或恢复客户竞品",
+    module: "penetration", requiredScope: "penetration.manage", idempotent: true, billable: false,
+    operationScope: "penetration.edit",
+    schema: z.object({ ...clientContextShape, add: z.string().min(1).max(200).optional(), remove: z.string().min(1).max(200).optional() }),
+  },
+  "penetration.rerun.decide": {
+    mcpTool: "shitu_penetration_rerun_decide", title: "采纳、放弃或撤销单模型重测", description: "采纳、放弃或撤销单模型重测",
+    module: "penetration", requiredScope: "penetration.execute", idempotent: true, billable: false,
+    destructive: true,
+    schema: z.object({ ...clientContextShape,jobId: z.string().min(1).max(240), decision: z.enum(["apply","discard","undo"]) }),
+  },
+  "article.batch.retry": {
+    mcpTool: "shitu_article_batch_retry", title: "重试失败文章", description: "重试失败文章",
+    module: "article", requiredScope: "article.execute", idempotent: true, billable: true,
+    taskSource: "articleBatch",
+    schema: z.object({ ...clientContextShape,batchId: z.string().min(1).max(240) }),
+  },
+  "article.batch.restart": {
+    mcpTool: "shitu_article_batch_restart", title: "按原配置重新生成文章", description: "按原配置重新生成文章",
+    module: "article", requiredScope: "article.execute", idempotent: true, billable: true,
+    taskSource: "articleBatch",
+    schema: z.object({ ...clientContextShape,batchId: z.string().min(1).max(240) }),
+  },
+  "video.list": {
+    mcpTool: "shitu_video_list", title: "读取视频生产列表", description: "读取视频生产列表",
+    module: "article", requiredScope: "article.view", idempotent: true, billable: false,
+    readOnly: true,
+    schema: z.object({ ...clientContextShape }),
+  },
+  "video.run": {
+    mcpTool: "shitu_video_run", title: "生成视频文案与配图；通过 video.get 查询每条结果", description: "生成视频文案与配图；通过 video.get 查询每条结果",
+    module: "article", requiredScope: "article.execute", idempotent: true, billable: true,
+    schema: z.object({ ...clientContextShape, requestId: requestIdSchema.max(120), questions: z.array(z.object({ question: z.string().trim().min(1).max(300), advantage: z.string().max(1000).optional() })).min(1).max(50), settings: z.object({ type: z.enum(["avatar","slides"]).optional(), platform: z.enum(["douyin","wechatChannels","xiaohongshu","kuaishou","reels","tiktok","other"]).optional(), targetSeconds: z.number().int().min(15).max(180).optional(), tagCount: z.number().int().min(3).max(20).optional(), style: z.enum(["photo","illustration","render3d","infographic"]).optional(), imageModel: z.enum(["z-image-turbo","qwen-image-2.1-turbo"]).optional(), modelProvider: z.string().optional(), model: z.string().optional(), extraRequirements: z.string().max(2000).optional() }).optional() }),
+  },
+  "video.get": {
+    mcpTool: "shitu_video_get", title: "读取视频文案与配图", description: "读取视频文案与配图",
+    module: "article", requiredScope: "article.view", idempotent: true, billable: false,
+    readOnly: true,
+    schema: z.object({ ...clientContextShape,itemId: z.string().min(1).max(240) }),
+  },
+  "video.update": {
+    mcpTool: "shitu_video_update", title: "编辑已完成的视频文案", description: "编辑已完成的视频文案",
+    module: "article", requiredScope: "article.manage", idempotent: true, billable: false,
+    operationScope: "article.edit",
+    schema: z.object({ ...clientContextShape,itemId: z.string().min(1).max(240), script: z.object({ title: z.string().max(60).optional(), coverTitle: z.string().max(40).optional(), description: z.string().max(800).optional(), tags: z.array(z.string()).max(30).optional(), segments: z.array(z.object({ id: z.string(), voiceover: z.string().max(600).optional(), screenText: z.string().max(40).optional(), imageBrief: z.string().max(400).optional(), action: z.string().max(80).optional(), broll: z.string().max(200).optional() })).optional() }) }),
+  },
+  "video.delete": {
+    mcpTool: "shitu_video_delete", title: "停止运行中视频或删除已完成视频", description: "停止运行中视频或删除已完成视频",
+    module: "article", requiredScope: "article.manage", idempotent: true, billable: false,
+    destructive: true,
+    operationScope: "article.edit",
+    schema: z.object({ ...clientContextShape,itemId: z.string().min(1).max(240) }),
+  },
+  "video.image.run": {
+    mcpTool: "shitu_video_image_run", title: "重新生成视频封面或单页配图", description: "重新生成视频封面或单页配图",
+    module: "article", requiredScope: "article.execute", idempotent: true, billable: true,
+    schema: z.object({ ...clientContextShape,itemId: z.string().min(1).max(240), target: z.string().max(240).optional(), prompt: z.string().max(800).optional(), imageModel: z.enum(["z-image-turbo","qwen-image-2.1-turbo"]).optional() }),
+  },
+  "publishing.local.read": {
+    mcpTool: "shitu_publishing_local_read", title: "读取当前用户的本机发布状态；要求全客户授权 Token", description: "读取当前用户的本机发布状态；要求全客户授权 Token",
+    module: "feedback", requiredScope: "feedback.manage", idempotent: true, billable: false,
+    readOnly: true,
+    schema: z.object({ ...clientContextShape, operation: z.enum(["state","login.snapshot","article.get"]), id: z.string().max(240).optional() }),
+  },
+  "publishing.local.run": {
+    mcpTool: "shitu_publishing_local_run", title: "操作当前用户本机发布账号、文章、批次与队列；要求全客户授权 Token", description: "操作当前用户本机发布账号、文章、批次与队列；要求全客户授权 Token",
+    module: "feedback", requiredScope: "feedback.manage", idempotent: true, billable: false,
+    destructive: true,
+    schema: z.object({ ...clientContextShape, operation: z.enum(["account.add","account.group","account.remove","account.logout","login.open","login.close","login.verify","login.interact","article.save","batch.preflight","batch.create","batch.draft.save","batch.draft.delete","queue.pause","task.action","task.url"]), input: z.record(z.string(), z.unknown()).optional() }),
+  },
+  "publishing.local.asset.upload": {
+    mcpTool: "shitu_publishing_local_asset_upload", title: "上传本机发布素材；要求全客户授权 Token", description: "上传本机发布素材；要求全客户授权 Token",
+    module: "feedback", requiredScope: "feedback.manage", idempotent: true, billable: false,
+    schema: z.object({ ...clientContextShape, name: z.string().min(1).max(240), kind: z.enum(["image","video","audio"]), base64: z.string().min(1).max(50_000_000) }),
+  },
+  "publishing.local.asset.import": {
+    mcpTool: "shitu_publishing_local_asset_import", title: "导入已有 GEO 配图到本机发布；要求全客户授权 Token", description: "导入已有 GEO 配图到本机发布；要求全客户授权 Token",
+    module: "feedback", requiredScope: "feedback.manage", idempotent: true, billable: false,
+    schema: z.object({ ...clientContextShape, assetId: z.string().min(1).max(240) }),
+  },
   "penetration.run": {
     mcpTool: "shitu_run_penetration",
     title: "运行渗透率情报检测",
@@ -1746,8 +1886,51 @@ export function estimateAgentAction(
 ): AgentActionEstimate {
   const input = record(value)
   const context = clientContext(input)
+  if (isBusinessAgentAction(action)) return estimateBusinessAgentAction(action, input)
+  if (isWorkflowAgentAction(action)) return estimateWorkflowAgentAction(action, input)
 
   switch (action) {
+    case "penetration.history.list":
+      return { ...context, scope: "penetration.view", label: "读取检测历史", units: 1, credits: 0 }
+    case "penetration.history.get":
+      return { ...context, scope: "penetration.view", label: "读取历史报告及原始回答", units: 1, credits: 0 }
+    case "penetration.history.delete":
+      return { ...context, scope: "penetration.manage", label: "删除检测历史", units: 1, credits: 0 }
+    case "penetration.share.list":
+      return { ...context, scope: "penetration.execute", label: "读取检测分享", units: 1, credits: 0 }
+    case "penetration.share.create":
+      return { ...context, scope: "penetration.execute", label: "创建检测分享", units: 1, credits: 0 }
+    case "penetration.share.delete":
+      return { ...context, scope: "penetration.execute", label: "撤销检测分享", units: 1, credits: 0 }
+    case "penetration.exclusions.update":
+      return { ...context, scope: "penetration.manage", label: "排除或恢复客户竞品", units: 1, credits: 0 }
+    case "penetration.rerun.decide":
+      return { ...context, scope: "penetration.execute", label: "采纳、放弃或撤销单模型重测", units: 1, credits: 0 }
+    case "article.batch.retry":
+      return { ...context, scope: "article.execute", label: "重试失败文章", ...record(input._batchEstimate) as Pick<AgentActionEstimate, "units" | "credits"> }
+    case "article.batch.restart":
+      return { ...context, scope: "article.execute", label: "按原配置重新生成文章", ...record(input._batchEstimate) as Pick<AgentActionEstimate, "units" | "credits"> }
+    case "video.list":
+      return { ...context, scope: "article.view", label: "读取视频生产列表", units: 1, credits: 0 }
+    case "video.run":
+      return { ...context, scope: "article.execute", label: "生成视频文案与配图；通过 video.get 查询每条结果", units: new Set((input.questions as Array<{ question: string }>).map(q => q.question)).size, credits: estimateFeatureCredits(record(input.settings).type === "avatar" ? "videoProductionAvatar" : "videoProductionSlides", new Set((input.questions as Array<{ question: string }>).map(q => q.question)).size) }
+    case "video.get":
+      return { ...context, scope: "article.view", label: "读取视频文案与配图", units: 1, credits: 0 }
+    case "video.update":
+      return { ...context, scope: "article.manage", label: "编辑已完成的视频文案", units: 1, credits: 0 }
+    case "video.delete":
+      return { ...context, scope: "article.manage", label: "停止运行中视频或删除已完成视频", units: 1, credits: 0 }
+    case "video.image.run":
+      return { ...context, scope: "article.execute", label: "重新生成视频封面或单页配图", units: 1, credits: estimateFeatureCredits("videoProductionImage") }
+    case "publishing.local.read":
+      return { ...context, scope: "feedback.manage", label: "读取当前用户的本机发布状态；要求全客户授权 Token", units: 1, credits: 0 }
+    case "publishing.local.run":
+      return { ...context, scope: "feedback.manage", label: "操作当前用户本机发布账号、文章、批次与队列；要求全客户授权 Token", units: 1, credits: 0 }
+    case "publishing.local.asset.upload":
+      return { ...context, scope: "feedback.manage", label: "上传本机发布素材；要求全客户授权 Token", units: 1, credits: 0 }
+    case "publishing.local.asset.import":
+      return { ...context, scope: "feedback.manage", label: "导入已有 GEO 配图到本机发布；要求全客户授权 Token", units: 1, credits: 0 }
+
     case "penetration.run": {
       const questions = strings(input.questions)
       const models = Array.from(new Set(strings(input.models)))
@@ -1755,15 +1938,18 @@ export function estimateAgentAction(
         throw new Error("渗透率检测至少需要一个问题和一个模型")
       }
       if (questions.length > 600) throw new Error("渗透率检测单次最多支持 600 个问题")
-      if (models.length > 6) throw new Error("渗透率检测单次最多支持 6 个模型")
+      if (models.length > 7) throw new Error("渗透率检测单次最多支持 7 个模型")
       if (models.some(model => !MODEL_KEYS.has(model))) throw new Error("渗透率检测包含不支持的模型")
-      const units = questions.length * models.length
+      const samples = normalizePenetrationSamplesPerQuestion(input.samplesPerQuestion)
+      const slots = Array.isArray(input.slotSelection) ? input.slotSelection as Array<{ model: string; questionIndex: number }> : []
+      if (slots.some(slot => !models.includes(slot.model) || slot.questionIndex < 0 || slot.questionIndex >= questions.length * samples)) throw new Error("检测槽位超出当前问题或模型范围")
+      const units = slots.length ? new Set(slots.map(slot => `${slot.model}:${slot.questionIndex}`)).size : questions.length * models.length * samples
       return {
         ...context,
         scope: "penetration.execute",
         units,
         credits: estimateFeatureCredits("penetrationSlot", units),
-        label: `渗透率检测 ${questions.length} 问题 × ${models.length} 模型`,
+        label: `渗透率检测 ${questions.length} 问题 × ${models.length} 模型 × ${samples} 次采样`,
       }
     }
     case "penetration.questions.generate":

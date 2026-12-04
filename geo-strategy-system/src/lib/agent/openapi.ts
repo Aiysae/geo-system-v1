@@ -45,7 +45,7 @@ export function agentOpenApiDocument(origin: string): Record<string, unknown> {
     openapi: "3.1.0",
     info: {
       title: "势途 GEO Agent API",
-      version: "1.10.0",
+      version: "1.11.0",
       description: "供 CLI、MCP 和自动化 Agent 安全调用势途 GEO 现有业务能力。耗时操作进入后台任务；资料审核与动作记录等轻量写操作同步完成。所有操作沿用网页端权限、积分、联网与质量规则。",
     },
     externalDocs: {
@@ -68,6 +68,18 @@ export function agentOpenApiDocument(origin: string): Record<string, unknown> {
       { name: "Action" },
     ],
     paths: {
+      "/image-text/{itemId}/download": {
+        get: { tags: ["Article"], operationId: "downloadImageTextZip", parameters: [
+          { name: "itemId", in: "path", required: true, schema: { type: "string" } },
+          { name: "version", in: "query", required: true, schema: { type: "integer", minimum: 1 } },
+        ], responses: { 200: { description: "指定版本的图文成品与发布文案 ZIP", content: { "application/zip": { schema: { type: "string", format: "binary" } } } }, 400: error, 403: error, 404: error, 409: error } },
+      },
+      "/videos/{itemId}/assets/{assetId}": {
+        get: { tags: ["Article"], operationId: "downloadVideoAsset", parameters: [
+          { name: "itemId", in: "path", required: true, schema: { type: "string" } },
+          { name: "assetId", in: "path", required: true, schema: { type: "string" } },
+        ], responses: { 200: { description: "视频配图", content: { "image/*": { schema: { type: "string", format: "binary" } } } }, 403: error, 404: error } },
+      },
       "/plan": {
         post: {
           tags: ["Planner"],

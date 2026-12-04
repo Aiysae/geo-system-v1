@@ -12,7 +12,6 @@ import {
   ChevronLeft,
   CreditCard,
   FileBadge2,
-  Gem,
   Plus,
   ShieldCheck,
   X,
@@ -64,7 +63,7 @@ type RechargeButtonProps = {
 }
 
 export function RechargeButton({
-  initialPackageKey = "trial_990",
+  initialPackageKey,
   triggerClassName,
   children,
   processPaymentReturn = true,
@@ -122,7 +121,7 @@ export function RechargeButton({
           </>
         )}
       </button>
-      {open && <RechargeDialog initialPackageKey={initialPackageKey} onClose={() => setOpen(false)} />}
+      {open && <RechargeDialog initialPackageKey={initialPackageKey || "trial_990"} directPayment={Boolean(initialPackageKey)} onClose={() => setOpen(false)} />}
       {processPaymentReturn && paymentReturn !== "idle" && (
         <div
           role="status"
@@ -146,9 +145,11 @@ export function RechargeButton({
 
 function RechargeDialog({
   initialPackageKey,
+  directPayment,
   onClose,
 }: {
   initialPackageKey: ActiveRechargePackageKey
+  directPayment: boolean
   onClose: () => void
 }) {
   const { refresh, membership } = useCredits()
@@ -156,7 +157,7 @@ function RechargeDialog({
   const resolvedInitialPackageKey: ActiveRechargePackageKey = membership.active && requestedPackage?.firstPurchaseOnly
     ? "standard_128"
     : initialPackageKey
-  const [step, setStep] = useState<RechargeStep>("package")
+  const [step, setStep] = useState<RechargeStep>(directPayment && resolvedInitialPackageKey === initialPackageKey ? "payment" : "package")
   const [requestedPackageKey, setRequestedPackageKey] = useState<ActiveRechargePackageKey>(resolvedInitialPackageKey)
   const [paymentMethod, setPaymentMethod] = useState<RechargePaymentMethod>("wechat")
   const [paymentOptions, setPaymentOptions] = useState<PaymentOptions>({
@@ -200,7 +201,20 @@ function RechargeDialog({
     })
       .then(response => response.ok ? response.json() as Promise<PaymentOptions> : null)
       .then(options => {
-        if (options) setPaymentOptions(options)
+        if (options) {
+          setPaymentOptions(options)
+          if (directPayment && RECHARGE_PACKAGES.find(pkg => pkg.key === initialPackageKey)?.firstPurchaseOnly && !options.firstPurchase.available) {
+            setStep("package")
+            setCheckoutError("当前账号不符合首购条件，请选择可用套餐。")
+          }
+          setPaymentMethod(current => {
+            const wechat = options.wechat.enabled || RECHARGE_PAYMENT_INFO.qrCodes.some(code => code.method === "wechat")
+            const alipay = options.alipay || RECHARGE_PAYMENT_INFO.qrCodes.some(code => code.method === "alipay")
+            if (current === "wechat" && !wechat) return alipay ? "alipay" : "manual_transfer"
+            if (current === "alipay" && !alipay) return wechat ? "wechat" : "manual_transfer"
+            return current
+          })
+        }
       })
       .catch(error => {
         if (error instanceof Error && error.name !== "AbortError") {
@@ -208,7 +222,7 @@ function RechargeDialog({
         }
       })
     return () => controller.abort()
-  }, [])
+  }, [directPayment, initialPackageKey])
 
   useEffect(() => {
     if (state?.ok) {
@@ -412,7 +426,7 @@ function RechargeDialog({
 
   const dialog = (
     <div
-      className="fixed inset-0 z-[9999] overflow-hidden bg-black/50 px-3 py-3 backdrop-blur-sm animate-fade-in sm:px-6 sm:py-6"
+      className="fixed inset-0 z-[9999] overflow-hidden bg-black/50 px-3 py-3 animate-fade-in sm:px-6 sm:py-6"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -430,27 +444,10 @@ function RechargeDialog({
             <X className="h-4 w-4" />
           </button>
 
-          <div className="relative shrink-0 overflow-hidden border-b border-cyan-200/20 bg-[linear-gradient(112deg,#001D66_0%,#003EB3_46%,#1677FF_78%,#00AEEF_100%)] px-5 py-4 text-white sm:px-7 sm:py-5">
-            <span
-              aria-hidden
-              className="pointer-events-none absolute inset-0 opacity-20"
-              style={{
-                backgroundImage: "linear-gradient(rgba(255,255,255,.18) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.14) 1px, transparent 1px)",
-                backgroundSize: "26px 26px",
-              }}
-            />
-            <div className="relative flex items-center gap-3 pr-10">
-              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-white/14 ring-1 ring-white/25 shadow-[0_12px_30px_-16px_rgba(0,200,255,0.9)]">
-                <Gem className="h-5 w-5 text-cyan-100" />
-              </span>
-              <div className="min-w-0">
-                <h2 className="geo-display-title text-xl text-white">积分充值</h2>
-                <p className="mt-0.5 text-xs text-blue-50">首充 ¥9.9 解锁 VIP1，积分到账后立即可用</p>
-              </div>
-              <div className="ml-auto hidden shrink-0 items-baseline gap-2 rounded-lg bg-white/12 px-3 py-2 ring-1 ring-white/20 sm:flex">
-                <span className="text-[10px] font-semibold text-cyan-100">首购专享</span>
-                <span className="font-mono text-xl font-bold text-white">¥9.9</span>
-              </div>
+          <div className="relative shrink-0 bg-[#001D66] px-5 py-4 text-white sm:px-7 sm:py-5">
+            <div className="pr-10">
+              <h2 className="text-xl font-semibold text-white">积分充值</h2>
+              <p className="mt-1 text-xs leading-5 text-blue-100">{step === "payment" ? "核对所选套餐、金额和付款方式。" : "选择本次需要的充值套餐。"}</p>
             </div>
           </div>
 

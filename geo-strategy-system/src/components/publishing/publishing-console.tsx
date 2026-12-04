@@ -1,7 +1,7 @@
 /* eslint-disable @next/next/no-img-element -- private live browser frames are data URLs */
 "use client"
 
-import Image from "next/image"
+import { PlatformMark as SharedPlatformMark } from "@/components/platform-identity"
 import { useRouter } from "next/navigation"
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react"
 import { createPortal } from "react-dom"
@@ -13,8 +13,6 @@ import {
   ChevronRight,
   CircleHelp,
   Clock3,
-  FileText,
-  Globe,
   Heading2,
   Italic,
   LayoutGrid,
@@ -25,10 +23,8 @@ import {
   Plus,
   Quote,
   Search,
-  Send,
   ShieldCheck,
   Upload,
-  Users,
   X,
 } from "lucide-react"
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown"
@@ -45,36 +41,19 @@ import type {
 import WorkspaceSidebar from "@/components/sidebar/workspace-sidebar"
 import { WorkspaceFrame } from "@/components/workspace-frame"
 import { WorkspaceHeader } from "@/components/workspace-header"
+import { ModuleBadge, ModuleIcon } from "@/components/ui/module-icon"
 import { useCredits } from "@/components/credits/credits-provider"
 import type { WorkspaceSession } from "@/components/auth/authenticated-app-shell"
 import type { WorkspaceAccountAccess } from "@/types"
-import { isPublishingTabKey, type PublishingTabKey } from "./publishing-tabs"
+import { buildWorkspaceResultUrl } from "@/lib/workspace-navigation"
+import { buildPublishingWorkspaceUrl } from "@/lib/premium/workspace-navigation"
+import { PUBLISHING_TABS, isPublishingTabKey, type PublishingTabKey } from "./publishing-tabs"
+import { publishingStatusNames as statusNames } from "./status-labels"
+import OfficialAccountPanel from "./official-account-panel"
 import s from "./publishing-console.module.css"
-import platformLogos from "./platform-logos.json"
 
-function PlatformMark({
-  name,
-  platform = "",
-  small = false,
-}: {
-  name: string
-  platform?: string
-  small?: boolean
-}) {
-  const src = platformLogos[platform as keyof typeof platformLogos]
-  return (
-    <span
-      className={`${s.platformMark} ${small ? s.smallMark : ""}`}
-      data-platform={platform}
-      title={`${name} Logo`}
-      aria-hidden="true"
-    >
-      {src ? (
-        <Image src={src} alt="" width={40} height={40} sizes={small ? "20px" : "40px"} unoptimized={src.endsWith(".ico")} />
-      ) : <Globe size={small ? 16 : 28} />}
-      {platform === "DEMO_CSDN" && <span className={s.demoMark}>演</span>}
-    </span>
-  )
+function PlatformMark({ name, platform = "", small = false }: { name: string; platform?: string; small?: boolean }) {
+  return <SharedPlatformMark platform={platform} label={name} size={small ? "xs" : "md"} className={`${s.platformMark} ${small ? s.smallMark : ""}`} />
 }
 function Dialog({
   title,
@@ -240,25 +219,6 @@ function feedbackView(t: PublishingTask): { label: string; tone: "good" | "dange
   if (t.feedback_state === "denied") return { label: t.feedback_message || "无权写入该客户的执行反馈", tone: "danger" }
   return { label: t.feedback_message || "已记入执行反馈", tone: t.feedback_state === "matched" ? "good" : "muted" }
 }
-const statusNames: Record<string, string> = {
-  ready: "已登录",
-  needs_login: "待登录",
-  needs_verification: "待平台验证",
-  queued: "等待执行",
-  waiting_login: "等待重新登录",
-  running: "执行中",
-  retry_wait: "等待自动重试",
-  submitted: "已提交，待审核",
-  auditing: "核验审核",
-  audit_pending: "审核待核对",
-  published: "已发布",
-  draft: "草稿已保存",
-  blocked: "需检查平台适配",
-  needs_review: "提交结果待核对",
-  failed: "执行失败",
-  rejected: "审核未通过",
-  cancelled: "已取消",
-}
 const contentNames: Record<PublishingContentType,string> = {
   article:"文章",video:"视频",imageText:"图文笔记",audio:"音频",wechat:"公众号内容包",dynamic:"短动态",
 }
@@ -293,13 +253,18 @@ const tabTitles: Record<PublishingTabKey, string> = {
 export default function PublishingConsole({
   access,
   notifiers,
+  initialTab = "accounts",
+  initialClientId,
 }: {
   access: WorkspaceAccountAccess
   notifiers: WorkspaceSession["notifiers"]
+  initialTab?: string
+  initialClientId?: string
 }) {
   const router = useRouter()
   const { monthlyBalance, monthlyAllowance } = useCredits()
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [workspaceBrandId, setWorkspaceBrandId] = useState(initialClientId || access.clientId || "")
   const [composing, setComposing] = useState(false),
     [editing, setEditing] = useState(false),
     [preview, setPreview] = useState(false)
@@ -323,12 +288,8 @@ export default function PublishingConsole({
     [error, setError] = useState(""),
     [notice, setNotice] = useState("")
   const [busy, setBusy] = useState(false),
-    [tab, setTab] = useState<PublishingTabKey>(() => {
-      if (typeof window === "undefined") return "accounts"
-      const requested = new URLSearchParams(window.location.search).get("tab")
-      return isPublishingTabKey(requested) ? requested : "accounts"
-    })
-  const [platform, setPlatform] = useState("DEMO_CSDN"),
+    [tab, setTab] = useState<PublishingTabKey>(isPublishingTabKey(initialTab) ? initialTab : "accounts")
+  const [platform, setPlatform] = useState("CSDN"),
     [label, setLabel] = useState("")
   const [accounts, setAccounts] = useState<string[]>([]),
     [articles, setArticles] = useState<string[]>([])
@@ -379,6 +340,11 @@ export default function PublishingConsole({
     [],
   )
   const [feedbackClients,setFeedbackClients]=useState<ProductionClient[]>([])
+  const navigationBrands = feedbackClients.filter(client => access.mode === "team"
+    ? client.teamId === access.teamId
+    : access.mode === "client" ? client.id === access.clientId : !client.teamId)
+  const workspaceBrand = navigationBrands.find(client => client.id === workspaceBrandId)
+    || (!workspaceBrandId ? navigationBrands[0] : undefined)
   const [feedbackClient,setFeedbackClient]=useState("")
   const [feedbackClientTouched,setFeedbackClientTouched]=useState(false)
   const [linkTask,setLinkTask]=useState<PublishingTask|null>(null)
@@ -412,7 +378,7 @@ export default function PublishingConsole({
     }
   }, [])
   const loadArticle = useCallback(
-    async (id: string) => {
+    async (id: string, compose = false) => {
       const a = await read<PublishingArticle>("article.get", id)
       setEditId(a.id)
       setTitle(a.title)
@@ -427,8 +393,9 @@ export default function PublishingConsole({
       setOriginal(!!a.metadata?.original)
       setOptions(JSON.stringify(a.metadata?.platformOptions || {}, null, 2))
       setArticles((v) => (v.includes(id) ? v : [...v, id]))
-      setTab("articles")
-      setEditing(true)
+      setTab(compose ? "tasks" : "articles")
+      setEditing(!compose)
+      if (compose) setComposing(true)
       setPreview(false)
     },
     [setArticles, setTab],
@@ -445,10 +412,11 @@ export default function PublishingConsole({
     setNotice("已从文章建立图文副本；请检查图片顺序并另存为新内容")
   }
   useEffect(() => {
-    const id = new URLSearchParams(window.location.search).get("article")
+    const query = new URLSearchParams(window.location.search)
+    const id = query.get("article")
     if (id)
       void Promise.resolve()
-        .then(() => loadArticle(id))
+        .then(() => loadArticle(id, query.get("compose") === "1"))
         .catch((e) => setError(e.message))
   }, [loadArticle])
   useEffect(() => {
@@ -762,6 +730,7 @@ export default function PublishingConsole({
     setTaskPage(1)
   }
   const platformName = (id: string) => state?.platforms.find((p) => p.id === id)?.name || id
+  const availablePlatforms = state?.platforms.filter((p) => !p.demo) || []
   const screen = frame?.id === loginId ? frame.data : null
   const currentAccount = state?.accounts.find((a) => a.id === loginId)
   const accountList = (state?.accounts || []).filter(
@@ -789,10 +758,20 @@ export default function PublishingConsole({
     )
   const selectedAccounts = state?.accounts.filter((a) => accounts.includes(a.id)) || []
   const selectedArticles = state?.articles.filter((a) => articles.includes(a.id)) || []
+  const selectedContentTypes = [...new Set(selectedArticles.map(a => a.metadata?.contentType || a.contentType || "article"))]
+  const imageTextSelected = selectedContentTypes.includes("imageText")
+  // The state endpoint already scopes accounts to the signed-in publisher.
+  const selectableAccounts = (state?.accounts || []).filter(account => {
+    if (!imageTextSelected) return true
+    const capability = state?.platforms.find(platform => platform.id === account.platform)
+    return account.state === "ready" && !account.cooling_down && Boolean(capability)
+      && selectedContentTypes.every(type => capability!.contentTypes.includes(type) && (mode !== "draft" || capability!.draftTypes.includes(type)))
+      && (mode !== "publish" || (!capability!.custom && !capability!.demo))
+  })
   // Default to the client the selected articles were produced for, until the user picks one.
   const sourceClientIds = [...new Set(selectedArticles.map(a => a.metadata?.source?.clientId || ""))]
   const suggestedClient = sourceClientIds.length === 1 && sourceClientIds[0]
-    ? feedbackClients.find(client => client.id === sourceClientIds[0])
+    ? feedbackClients.find(client => client.id === sourceClientIds[0] && (access.mode !== "team" || client.teamId === access.teamId))
     : undefined
   const effectiveFeedbackClient = feedbackClientTouched ? feedbackClient : suggestedClient ? clientKey(suggestedClient) : ""
   function feedbackTarget() {
@@ -831,10 +810,21 @@ export default function PublishingConsole({
   }
   useEffect(() => {
     const url = new URL(window.location.href)
-    if (url.searchParams.get("tab") === tab) return
+    if (url.searchParams.get("tab") === tab && (!workspaceBrand || url.searchParams.get("clientId") === workspaceBrand.id)) return
     url.searchParams.set("tab", tab)
+    if (workspaceBrand) url.searchParams.set("clientId", workspaceBrand.id)
     window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`)
-  }, [tab])
+  }, [tab, workspaceBrand])
+  useEffect(() => {
+    const syncNavigation = () => {
+      const query = new URLSearchParams(window.location.search)
+      setWorkspaceBrandId(query.get("clientId") || access.clientId || "")
+      const requested = query.get("tab")
+      if (isPublishingTabKey(requested)) setTab(requested)
+    }
+    window.addEventListener("popstate", syncNavigation)
+    return () => window.removeEventListener("popstate", syncNavigation)
+  }, [access.clientId])
   function newArticle() {
     if (busy) return
     setNotice("")
@@ -936,8 +926,14 @@ export default function PublishingConsole({
       sidebar={
         <WorkspaceSidebar
           active={null}
-          onChange={module => router.push(`/workspace?module=${module}`)}
-          client={null}
+          onChange={module => router.push(buildWorkspaceResultUrl({ clientId: workspaceBrand?.id, teamId: access.mode === "team" ? access.teamId : undefined, module }))}
+          client={workspaceBrand || null}
+          brands={access.mode === "standard" ? navigationBrands : undefined}
+          onBrandChange={access.mode === "standard" ? id => {
+            setWorkspaceBrandId(id)
+            setSidebarOpen(false)
+            router.push(`${buildPublishingWorkspaceUrl(id)}&tab=${tab}`)
+          } : undefined}
           access={access}
           monthlyCredits={monthlyBalance}
           monthlyAllowance={monthlyAllowance}
@@ -949,10 +945,12 @@ export default function PublishingConsole({
       header={
         <WorkspaceHeader
           title="内容分发"
-          subtitle="账号绑定 · 批量发布 · 发布记录"
+          module="publishing"
+          subtitle={`${workspaceBrand ? `${workspaceBrand.name} · ` : ""}账号绑定 · 批量发布 · 发布记录`}
           helpHref="/help"
           onOpenSidebar={() => setSidebarOpen(true)}
           access={access}
+          brandClientId={access.mode === "standard" ? workspaceBrand?.id : undefined}
           taskNotifier={notifiers.task}
           userNotifier={notifiers.user}
           adminNotifier={notifiers.admin}
@@ -962,9 +960,9 @@ export default function PublishingConsole({
       <div className={`${s.page} ${isComposer ? s.composerShell : ""} geo-page-wrap py-3 md:py-4`}>
         <header className={s.pageHead}>
           <div className={s.pageTitle}>
-            <small>内容分发 · 我的工作空间</small>
-            <h1>{tabTitles[tab]}</h1>
-            {tab === "articles" ? (
+
+            <h1 className="geo-display-title flex items-center gap-3"><ModuleBadge module={PUBLISHING_TABS.find(item => item.key === tab)!.module} size="md" />{tabTitles[tab]}</h1>
+            {state && tab === "articles" ? (
               <div className={s.viewTabs} role="group" aria-label="内容库视图">
                 <button aria-pressed={!editing} onClick={() => setEditing(false)}>
                   内容库 <span>{state?.articles.length || 0}</span>
@@ -973,7 +971,7 @@ export default function PublishingConsole({
                   {editId ? "编辑内容" : "新建内容"}
                 </button>
               </div>
-            ) : tab === "tasks" ? (
+            ) : state && tab === "tasks" ? (
               <div className={s.viewTabs} role="group" aria-label="发布视图">
                 <button aria-pressed={!composing} onClick={() => setComposing(false)}>
                   发布记录
@@ -985,37 +983,23 @@ export default function PublishingConsole({
             ) : null}
           </div>
           <div className={s.runtime}>
-            <span
-              className={s.runtimeStatus}
-              title={state?.runtime.independent ? "独立服务 · 网页重启不中断队列" : "由 GEO 管理 · 队列持久保存"}
-            >
-              <Monitor size={15} />
-              <i className={state?.runtime.running ? s.dot : s.offDot} />
-              <span>{state?.runtime.running ? "执行器已连接" : "执行器未连接"}</span>
-            </span>
-            {tab === "accounts" ? (
-              <button onClick={() => selectTab("platforms")}>平台验证状态</button>
-            ) : null}
-            <button
-              title={state?.paused ? "恢复自动执行" : "暂停后新任务会等待恢复"}
-              disabled={busy || !state}
-              onClick={() =>
-                void perform(async () => {
-                  await send("queue.pause", { paused: !state?.paused })
-                })
-              }
-            >
-              {state?.paused ? "恢复队列" : "暂停队列"}
-            </button>
+            {state && !state.runtime.running && <span className={s.runtimeStatus}><Monitor size={15} />发布连接未就绪，请检查桌面端连接</span>}
+            {state && (state.paused || state.tasks.some(task => ["queued", "running"].includes(task.state))) && <button
+              title={state.paused ? "继续执行待发布任务" : "暂停后新任务将等待"}
+              disabled={busy}
+              onClick={() => void perform(async () => { await send("queue.pause", { paused: !state.paused }) })}
+            >{state.paused ? "继续发布" : "暂停发布"}</button>}
           </div>
         </header>
         <div className={s.content}>
+          {tab === "accounts" && <>
+            <OfficialAccountPanel key={JSON.stringify([access.mode, access.teamId, workspaceBrandId])} access={access} initialClientId={workspaceBrandId} />
+            <h2 className={s.legacyHeading}>工作台分发账号</h2>
+          </>}
           {error && !authOpen && (
             <div role="alert" className={s.error}>
               {error}
-              <button aria-label="关闭错误" onClick={() => setError("")}>
-                <X size={16} />
-              </button>
+              {state ? <button aria-label="关闭错误" onClick={() => setError("")}><X size={16} /></button> : null}
             </div>
           )}
           {notice && (
@@ -1027,10 +1011,10 @@ export default function PublishingConsole({
               </button>
             </div>
           )}
-          {!state && <div className={s.empty}>正在读取账号和任务…</div>}
-          {tab === "accounts" && (
-            <div className={s.accountLayout}>
-              <aside className={s.filters}>
+          {!state && (error ? <div className={s.empty}><p>发布服务尚未连接。请检查桌面端连接后重试。</p><button className={s.primary} disabled={busy} onClick={() => void perform(async () => {})}>重新连接</button></div> : <div className={s.empty}>正在读取账号和任务…</div>)}
+          {state && tab === "accounts" && (
+            <div className={s.accountLayout} style={state?.accounts.length ? undefined : { gridTemplateColumns: "1fr" }}>
+              {!!state?.accounts.length && <aside className={s.filters}>
                 <h2>平台</h2>
                 <button
                   className={!accountPlatform ? s.filterActive : ""}
@@ -1095,9 +1079,9 @@ export default function PublishingConsole({
                     异常时暂停该账号任务
                   </p>
                 </div>
-              </aside>
+              </aside>}
               <section className={s.accountsPanel}>
-                <div className={s.listToolbar}>
+                {!!state?.accounts.length && <div className={s.listToolbar}>
                   <label className={s.search}>
                     <Search size={16} />
                     <input
@@ -1140,10 +1124,10 @@ export default function PublishingConsole({
                     </button>
                     <button className={s.primary} onClick={() => setAuthOpen(true)}>
                       <Plus size={16} />
-                      授权账号
+                      添加分发账号
                     </button>
                   </div>
-                </div>
+                </div>}
                 {grid ? (
                   <div className={s.accountGrid}>
                     {pageItems(accountList, accountPage).map((a) => (
@@ -1235,13 +1219,13 @@ export default function PublishingConsole({
                 )}
                 {!accountList.length && (
                   <div className={s.empty}>
-                    <Users size={30} />
+                    <ModuleBadge module="accounts" size="lg" />
                     <p>
                       {state?.accounts.length
                         ? "没有符合筛选条件的账号"
-                        : "添加第一个分发账号，扫码后即可保存草稿"}
+                        : "尚未添加使用工作台登录的分发账号"}
                     </p>
-                    <button onClick={() => setAuthOpen(true)}>添加账号</button>
+                    <button onClick={() => setAuthOpen(true)}>添加分发账号</button>
                   </div>
                 )}
                 <Pagination
@@ -1259,7 +1243,7 @@ export default function PublishingConsole({
                     ))}
                   </div>
                 )}
-                <details className={s.demo}>
+                {notifiers.admin && <details className={s.demo}>
                   <summary>本地演示与故障恢复测试</summary>
                   <p>
                     演示平台账号使用 2–40 位字母数字，密码 <code>demo1234</code>。记录只保存在本机。
@@ -1307,11 +1291,11 @@ export default function PublishingConsole({
                       ))}
                     </ul>
                   )}
-                </details>
+                </details>}
               </section>
             </div>
           )}
-          {tab === "articles" && !editing && (
+          {state && tab === "articles" && !editing && (
             <section className={s.library}>
               <div className={s.listToolbar}>
                 <label className={s.search}>
@@ -1377,7 +1361,7 @@ export default function PublishingConsole({
                         <td>
                           <div className={s.identity}>
                             <span className={s.fileIcon}>
-                              <FileText size={21} />
+                              <ModuleIcon module="article" size={21} />
                             </span>
                             <button
                               className={s.articleTitle}
@@ -1406,7 +1390,7 @@ export default function PublishingConsole({
               </div>
               {!articleList.length && (
                 <div className={s.empty}>
-                  <FileText size={30} />
+                  <ModuleBadge module="article" size="lg" />
                   <p>还没有符合条件的内容</p>
                   <button disabled={busy} onClick={newArticle}>
                     新建内容
@@ -1419,7 +1403,7 @@ export default function PublishingConsole({
               </p>
             </section>
           )}
-          {tab === "articles" && editing && (
+          {state && tab === "articles" && editing && (
             <div className={s.editLayout}>
               <section className={s.editorCard}>
                 <div className={s.editorHeading}>
@@ -1625,7 +1609,7 @@ export default function PublishingConsole({
               </aside>
             </div>
           )}
-          {tab === "tasks" && !composing && (
+          {state && tab === "tasks" && !composing && (
             <section className={s.records}>
               <div className={s.listToolbar}>
                 <div className={s.recordFilters}>
@@ -1692,19 +1676,19 @@ export default function PublishingConsole({
                   <tbody>
                     {pageItems(taskList, taskPage).map((t) => (
                       <tr key={t.id} data-task-id={t.id}>
-                        <td>
-                          <div className={s.taskTitle}>{t.title}</div>
+                        <td data-label="文章 / 账号">
+                          <strong className={s.taskTitle}>{t.title}</strong>
                           <small className={s.platformCaption}>
                             <PlatformMark name={platformName(t.platform)} platform={t.platform} small />
                             {t.account_name} · {platformName(t.platform)}
                           </small>
                         </td>
-                        <td>
+                        <td data-label="执行方式">
                           <span className={s.badge}>
                             {t.mode === "draft" ? "平台草稿" : "提交发布"}
                           </span>
                         </td>
-                        <td>
+                        <td data-label="状态">
                           <span
                             className={
                               ["published", "draft"].includes(t.state)
@@ -1722,7 +1706,7 @@ export default function PublishingConsole({
                             尝试 {t.attempts} 次{t.remote_id ? ` · 编号 ${t.remote_id}` : ""}
                           </small>
                         </td>
-                        <td className={s.taskMessage}>
+                        <td data-label="执行反馈" className={s.taskMessage}>
                           {(() => {
                             const view = feedbackView(t)
                             return (
@@ -1730,7 +1714,7 @@ export default function PublishingConsole({
                                 <span className={view.tone === "good" ? s.good : view.tone === "danger" ? s.danger : s.muted}>{view.label}</span>
                                 {t.client_id && clientName(t.client_id) && <small>{clientName(t.client_id)}</small>}
                                 {view.needsLink && (
-                                  <button className={s.textButton} onClick={() => { setLinkTask(t); setLinkUrl("") }}>
+                                  <button className={s.recordAction} onClick={() => { setLinkTask(t); setLinkUrl("") }}>
                                     补充链接
                                   </button>
                                 )}
@@ -1738,15 +1722,18 @@ export default function PublishingConsole({
                             )
                           })()}
                         </td>
-                        <td className={s.taskMessage}>
+                        <td data-label="进度说明" className={s.taskMessage}>
                           {t.message}
                           {["queued", "retry_wait"].includes(t.state) && (
                             <small>下次执行：{time(t.next_run)}</small>
                           )}
                         </td>
-                        <td className={s.date}>{time(t.updated_at)}</td>
-                        <td>
+                        <td data-label="更新时间" className={s.date}>{time(t.updated_at)}</td>
+                        <td data-label="操作">
                           <div className={s.actions}>
+                            {t.state === "published" && t.remote_url && /^https?:\/\//i.test(t.remote_url) && (
+                              <a className={s.recordAction} href={t.remote_url} target="_blank" rel="noopener noreferrer">查看已发布内容</a>
+                            )}
                             {["queued", "retry_wait", "waiting_login"].includes(t.state) && (
                               <button
                                 className={s.textButton}
@@ -1762,7 +1749,7 @@ export default function PublishingConsole({
                             )}
                             {["needs_review", "audit_pending", "submitted"].includes(t.state) && (
                               <button
-                                className={s.textButton}
+                                className={s.recordAction}
                                 onClick={() => {
                                   setReview(t)
                                   setRemoteId(t.remote_id || "")
@@ -1774,7 +1761,7 @@ export default function PublishingConsole({
                             )}
                             {["failed", "rejected", "blocked"].includes(t.state) && (
                               <button
-                                className={s.textButton}
+                                className={s.recordAction}
                                 disabled={busy}
                                 onClick={() =>
                                   void perform(async () => {
@@ -1787,7 +1774,7 @@ export default function PublishingConsole({
                             )}
                             {t.state === "waiting_login" && (
                               <button
-                                className={s.textButton}
+                                className={s.recordAction}
                                 disabled={busy}
                                 onClick={() => void perform(() => openLogin(t.account_id))}
                               >
@@ -1811,7 +1798,7 @@ export default function PublishingConsole({
               </div>
               {!taskList.length && (
                 <div className={s.empty}>
-                  <Send size={30} />
+                  <ModuleBadge module="publishing" size="lg" />
                   <p>没有符合条件的分发记录</p>
                   <button onClick={() => setComposing(true)}>创建分发任务</button>
                 </div>
@@ -1830,7 +1817,7 @@ export default function PublishingConsole({
               </details>
             </section>
           )}
-          {isComposer && (
+          {state && isComposer && (
             <div className={s.composeLayout}>
               <aside className={s.publishAccounts}>
                 <div className={s.sectionHead}>
@@ -1843,7 +1830,7 @@ export default function PublishingConsole({
                   </button>
                 </div>
                 <div className={s.batchLabel}>
-                  <LayoutGrid size={17} />
+                  <ModuleIcon module="assets" size={17} />
                   批量设置
                 </div>
                 {selectedAccounts.map((a) => (
@@ -1859,7 +1846,9 @@ export default function PublishingConsole({
                   </div>
                 ))}
                 {!selectedAccounts.length && (
-                  <p className={s.hint}>添加账号后，统一安排文章分发。</p>
+                  <p className={s.hint}>{imageTextSelected && !selectableAccounts.length
+                    ? "暂时没有可用的图文账号，可返回图文下载图片包并复制文案。"
+                    : "添加账号后，统一安排内容分发。"}</p>
                 )}
                 <button
                   className={s.textButton}
@@ -1881,7 +1870,7 @@ export default function PublishingConsole({
                 <section className={s.batchCard}>
                   <div className={s.sectionHead}>
                     <h3>
-                      <FileText size={18} />
+                      <ModuleIcon module="article" size={18} />
                       选择内容素材
                     </h3>
                     <div className={s.actions}>
@@ -1895,7 +1884,7 @@ export default function PublishingConsole({
                     <div className={s.selectedArticles}>
                       {selectedArticles.map((a) => (
                         <div key={a.id}>
-                          <FileText size={18} />
+                          <ModuleIcon module="article" size={18} />
                           <span>
                             {a.title}
                             <small>{contentNames[a.contentType||"article"]} · 版本 {a.version}</small>
@@ -1935,7 +1924,7 @@ export default function PublishingConsole({
                 <section className={s.batchCard}>
                   <div className={s.sectionHead}>
                     <h3>
-                      <Users size={18} />
+                      <ModuleIcon module="accounts" size={18} />
                       选择账号
                     </h3>
                     <div className={s.actions}>
@@ -2060,7 +2049,7 @@ export default function PublishingConsole({
                   <div className={s.actions}>
                     <button disabled={busy || !accounts.length || !articles.length} onClick={()=>void perform(async()=>{
                       const check=await send<{ok:boolean;errors:Array<{message:string}>;warnings:Array<{message:string}>}>("batch.preflight",{accountIds:accounts,articleIds:articles,mode:"draft",scheduledAt:schedule?new Date(schedule).getTime():undefined,intervalMinutes,dailyLimit,overrides})
-                      setPreflight(check);setNotice(check.ok?"预检通过，可创建平台草稿任务":`预检发现 ${check.errors.length} 项需要处理`)
+                      setPreflight(check);setNotice(check.ok?`预检通过，可创建${mode === "draft" ? "平台草稿" : "发布"}任务`:`预检发现 ${check.errors.length} 项需要处理`)
                     })}>检查可用性</button>
                     <button
                       onClick={() => {
@@ -2075,13 +2064,13 @@ export default function PublishingConsole({
                       disabled={busy || !accounts.length || !articles.length}
                       onClick={() => void perform(createBatch)}
                     >
-                      <Send size={16} />
+                      <ModuleIcon module="publishing" size={16} />
                       创建分发批次
                     </button>
                   </div>
                 </div>
                 {preflight&&<div className={preflight.ok?s.notice:s.error} role="status">
-                  <strong>{preflight.ok?"预检通过":"本批次暂不能提交平台草稿"}</strong>
+                  <strong>{preflight.ok?"预检通过":`本批次暂不能提交${mode === "draft" ? "平台草稿" : "发布任务"}`}</strong>
                   {[...preflight.errors,...preflight.warnings].slice(0,12).map((issue,index)=><p key={index}>{issue.message}</p>)}
                 </div>}
                 <p className={s.hint}>
@@ -2090,7 +2079,7 @@ export default function PublishingConsole({
               </div>
             </div>
           )}
-          {tab === "assets" && (
+          {state && tab === "assets" && (
             <section className={s.platformSection}>
               <div className={s.sectionHead}><div><h2>本机素材库</h2><p>上传图片、MP4 视频及 MP3/WAV/M4A 音频；账号之间复用同一份素材。</p></div></div>
               <div className={s.assetUpload}>
@@ -2122,17 +2111,16 @@ export default function PublishingConsole({
               {!state?.assets.length&&<p className={s.hint}>还没有素材。上传后可在内容编辑器中选择、排序和设置封面。</p>}
             </section>
           )}
-          {tab === "platforms" && (
+          {state && tab === "platforms" && (
             <section className={s.platformSection}>
               <div className={s.sectionHead}>
                 <div>
                   <h2>按内容类型的平台能力</h2>
                   <p>客户端代码覆盖不等于真实可用；草稿试存成功并从平台回读后才标记为已验证。</p>
                 </div>
-                <span className={s.badge}>演示平台单独标记</span>
               </div>
               <div className={s.platforms}>
-                {state?.platforms.map((p) => (
+                {availablePlatforms.map((p) => (
                   <article key={p.id}>
                     <div className={s.identity}>
                       <PlatformMark name={p.name} platform={p.id} />
@@ -2170,13 +2158,13 @@ export default function PublishingConsole({
           登录状态加密保存 · 账号、文章与任务由 GEO 独立管理
         </footer>
       {authOpen && (
-        <Dialog title="添加账号" wide errorMessage={error} onClose={() => setAuthOpen(false)}>
+        <Dialog title="添加工作台分发账号" wide errorMessage={error} onClose={() => setAuthOpen(false)}>
           <div className={s.authTabs}>
-            <b>本机授权</b>
+            <b>工作台登录</b>
             <span>扫码和登录均在页面内完成</span>
           </div>
           <div className={s.platformPicker}>
-            {state?.platforms.map((p) => (
+            {availablePlatforms.map((p) => (
               <button
                 aria-label={`选择平台 ${p.name}`}
                 aria-pressed={platform === p.id}
@@ -2233,9 +2221,12 @@ export default function PublishingConsole({
               onChange={(e) => setPickerSearch(e.target.value)}
             />
           </label>
+          {picker === "accounts" && imageTextSelected && <p className={s.hint}>
+            仅显示已登录、未冷却且支持所选内容与分发方式的账号；未接入的平台可使用图片包和发布文案。
+          </p>}
           <div className={s.pickerList}>
             {picker === "accounts"
-              ? (state?.accounts || [])
+              ? selectableAccounts
                   .filter((a) => `${a.label} ${platformName(a.platform)}`.includes(pickerSearch))
                   .map((a) => (
                     <label key={a.id} className={s.pickerRow}>
@@ -2262,7 +2253,7 @@ export default function PublishingConsole({
                         onChange={() => setArticles((v) => toggle(v, a.id))}
                       />
                       <span className={s.fileIcon}>
-                        <FileText size={20} />
+                        <ModuleIcon module="article" size={20} />
                       </span>
                       <span>
                         {a.title}
@@ -2405,6 +2396,7 @@ export default function PublishingConsole({
       )}
       {linkTask && (
         <Dialog title="补充文章链接" errorMessage={error} onClose={() => setLinkTask(null)}>
+          <div className={s.platformCaption}><PlatformMark platform={linkTask.platform} name={platformName(linkTask.platform)} small /><strong>{platformName(linkTask.platform)} · {linkTask.account_name}</strong></div>
           <p className={s.hint}>
             平台确认已发布，但没有返回文章地址。填写公开文章链接后，会自动记入执行反馈。
           </p>
@@ -2588,6 +2580,7 @@ export default function PublishingConsole({
             aria-label="核对提交结果"
           >
             <h2>核对：{review.title}</h2>
+            <div className={s.platformCaption}><PlatformMark platform={review.platform} name={platformName(review.platform)} small /><strong>{platformName(review.platform)} · {review.account_name}</strong></div>
             <p>平台可能已经接收文章。先检查平台草稿箱或已发布列表，再选择后续处理。</p>
             <label>
               平台文章编号

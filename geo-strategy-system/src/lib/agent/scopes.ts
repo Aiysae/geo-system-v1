@@ -14,6 +14,7 @@ const SPECIAL_SCOPE_SET = new Set<string>(AGENT_SPECIAL_SCOPES)
 
 export const AGENT_CALLABLE_MODULE_SCOPES = [
   "client.view",
+  "client.edit",
   "penetration.view",
   "penetration.execute",
   "penetration.manage",
@@ -64,6 +65,7 @@ export const AGENT_SCOPE_PRESETS = {
       || scope.endsWith(".execute")
       || scope.endsWith(".export")
       || scope === "feedback.edit"
+      || scope === "client.edit"
     )),
     "penetration.manage",
     "tasks.view",

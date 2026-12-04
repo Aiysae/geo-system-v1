@@ -1,3 +1,4 @@
+import { seedPenetrationSearchAccount } from "./fixtures/penetration-search-account.mjs"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
@@ -87,7 +88,7 @@ globalThis.fetch = async (_input, init) => {
       finishedAt: undefined as number | undefined,
     }
     judgeWindows.push(judgeWindow)
-    await new Promise(resolve => setTimeout(resolve, 300))
+    await new Promise(resolve => setTimeout(resolve, 1500))
     judgeWindow.finishedAt = Date.now()
     return new Response(JSON.stringify({
       byModel: body.sampledByModel,
@@ -110,7 +111,7 @@ globalThis.fetch = async (_input, init) => {
     finishedAt: undefined as number | undefined,
   }
   requestWindows.push(requestWindow)
-  await new Promise(resolve => setTimeout(resolve, model === "qwen" ? 40 : 500))
+  await new Promise(resolve => setTimeout(resolve, model === "qwen" ? 40 : 2200))
   requestWindow.finishedAt = Date.now()
   activeRequests--
 
@@ -171,6 +172,13 @@ async function waitForWorkspace(
 }
 
 try {
+  await seedPenetrationSearchAccount("admin-test")
+  const doubao=await saveAiCredential({vendor:"doubao",name:"豆包波次测试",accountLabel:"fixture",quotaGroup:"doubao-wave",
+    baseUrl:"https://ark.cn-beijing.volces.com/api/v3",chatPath:"/responses",apiKey:"fixture-doubao",enabled:false,
+    maxConcurrency:2,quotaGroupMaxConcurrency:2,allowedModels:["doubao-seed-2-0-lite-260215"],allowedModules:["penetration"],declaredCapabilities:["chat"],
+  },"admin-test")
+  await updateAiCredentialHealth(doubao.id,{status:"healthy",verifiedCapabilities:["chat"]})
+  await setAiCredentialEnabled(doubao.id,true,"admin-test")
   for (let index = 1; index <= 4; index++) {
     const credential = await saveAiCredential({
       vendor: "qwen",
@@ -265,22 +273,23 @@ try {
   assert.equal(terminal.result?.byModel.qwen?.length, 6)
   assert.equal(terminal.result?.byModel.doubao?.length, 6)
   assert.equal(sawMultiModelBatch, false, "slow providers must not block fast providers in one batch")
-  assert.ok(maxActiveRequests >= 2, "independent providers must run concurrently")
+  assert.ok(maxActiveRequests >= 2, "separate generation providers sharing a healthy search pool must run concurrently")
   const firstSlowRequest = requestWindows.find(item => item.model === "doubao")
+  const firstQwen = requestWindows.find(item=>item.model==="qwen")
   const qwenRefill = requestWindows.find(item =>
-    item.model === "qwen" && item.sampleStart >= 4
+    item.model === "qwen" && item.sampleStart > 0 && !!firstQwen?.finishedAt && item.startedAt >= firstQwen.finishedAt
   )
   assert.ok(firstSlowRequest?.finishedAt)
   assert.ok(qwenRefill)
   assert.ok(
     qwenRefill.startedAt < firstSlowRequest.finishedAt,
-    "a released fast lane must accept the next question before a slow lane finishes",
+    "a released fast lane must accept the next question before a slow lane finishes: "+JSON.stringify(requestWindows),
   )
   const firstQwenJudge = judgeWindows.find(item => item.model === "qwen")
   assert.ok(firstQwenJudge?.finishedAt)
   assert.ok(
     qwenRefill.startedAt < firstQwenJudge.finishedAt,
-    "web sampling must continue while the independent judge pipeline is running",
+    "web sampling must continue while the independent judge pipeline is running: "+JSON.stringify({requestWindows,judgeWindows}),
   )
   const terminalWorkspace = await waitForWorkspace(client => !client.penetrationJobId)
   assert.equal(terminalWorkspace.penetration?.byModel.qwen?.length, 6)

@@ -2019,7 +2019,9 @@ function PenetrationTablesPage({ input }: { input: CommercialReportInput }) {
         {penetration.modelReruns?.length ? (
           <Text style={styles.tableNote}>
             单独重测：{latestModelReruns(penetration.modelReruns).map(record => (
-              `${MODEL_LABELS[record.model]} 于 ${new Date(record.rerunAt).toLocaleDateString("zh-CN")} 重新检测（${record.questionCount} 个问题 × ${record.samplesPerQuestion} 次），其数据以重测结果为准`
+              record.question
+                ? `${MODEL_LABELS[record.model]} 于 ${new Date(record.rerunAt).toLocaleDateString("zh-CN")} 单独重测“${record.question}”（${record.samplesPerQuestion} 次），仅该题以本次成功回答为准`
+                : `${MODEL_LABELS[record.model]} 于 ${new Date(record.rerunAt).toLocaleDateString("zh-CN")} 重新检测（${record.questionCount} 个问题 × ${record.samplesPerQuestion} 次），其数据以重测结果为准`
             )).join("；")}。
           </Text>
         ) : null}
@@ -2049,12 +2051,13 @@ function PenetrationTablesPage({ input }: { input: CommercialReportInput }) {
   )
 }
 
-/** The latest re-run of each model; an earlier one was superseded. */
+/** The latest re-run of each model/scope; an earlier one was superseded. */
 function latestModelReruns(records: PenetrationModelRerunRecord[]): PenetrationModelRerunRecord[] {
-  const latest = new Map<ModelKey, PenetrationModelRerunRecord>()
+  const latest = new Map<string, PenetrationModelRerunRecord>()
   for (const record of records) {
-    const current = latest.get(record.model)
-    if (!current || record.rerunAt > current.rerunAt) latest.set(record.model, record)
+    const key = `${record.model}:${record.question || ""}`
+    const current = latest.get(key)
+    if (!current || record.rerunAt > current.rerunAt) latest.set(key, record)
   }
   return [...latest.values()]
 }

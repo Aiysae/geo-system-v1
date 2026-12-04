@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import {
   AlertCircle,
   ArrowLeft,
@@ -22,6 +22,8 @@ import {
 } from "lucide-react"
 import BrandShareOfVoice from "@/components/dashboard/brand-share-of-voice"
 import KeywordCompetition from "@/components/dashboard/keyword-competition"
+import { SkippedModels } from "@/components/penetration/skipped-models"
+import { ModelIdentity } from "@/components/model-identity"
 import ModelAvatar from "@/components/model-avatar"
 import MobileAnswerDialog, { MobileAnswerButton } from "@/components/penetration/mobile-answer-view"
 import BrandRankingCard from "@/components/penetration/brand-ranking-card"
@@ -33,7 +35,7 @@ import PenetrationSampleQualityPanel from "@/components/penetration/sample-quali
 import QuestionRankingPanel from "@/components/penetration/question-ranking-panel"
 import { apiFetch, readApiJson } from "@/lib/api-fetch"
 import { toUserFacingError } from "@/lib/user-facing-errors"
-import { MODEL_LABELS } from "@/lib/model-labels"
+import { detectedSearchLabel, MODEL_LABELS } from "@/lib/model-labels"
 import { normalizeAnalysisSubjectType } from "@/lib/analysis-subject"
 import type {
   Client,
@@ -86,6 +88,7 @@ const STATUS_META: Record<PenetrationHistoryStatus, {
 function operationLabel(operation: PenetrationHistoryListItem["operation"]): string {
   if (operation === "append") return "单题重测"
   if (operation === "model_rerun") return "单模型重测"
+  if (operation === "question_rerun") return "单句重测"
   return "完整检测"
 }
 
@@ -483,7 +486,7 @@ export default function PenetrationHistoryPanel({
             <History className="h-10 w-10 text-slate-300" />
             <p className="mt-3 text-sm font-semibold text-slate-700">暂无符合条件的检测记录</p>
             <p className="mt-1 max-w-sm text-xs leading-5 text-slate-500">
-              后续每次渗透率检测结束都会自动保存，换设备登录同一账号也能查看。
+              后续每次 AI 疑问句检测结束都会自动保存，换设备登录同一账号也能查看。
             </p>
           </div>
         ) : (
@@ -587,7 +590,7 @@ function HistoryRow({
             className="mt-3 grid w-full grid-cols-2 gap-2 text-left sm:grid-cols-4"
           >
             <SummaryCell
-              label={subjectType === "person" ? "原始可见率" : "原始渗透率"}
+              label={subjectType === "person" ? "原始可见率" : "原始提及率"}
               value={percent(record.summary.penetrationRate)}
             />
             <SummaryCell label="七类均衡率" value={percent(record.summary.balancedPenetrationRate)} />
@@ -637,6 +640,7 @@ export function PenetrationHistoryDetail({
   record: PenetrationHistoryRecord
   showRawAnswers?: boolean
 }) {
+  const questionListId = useId()
   const result = record.result
   const subjectType = normalizeAnalysisSubjectType(record.request.subjectType)
   const status = STATUS_META[record.status]
@@ -674,7 +678,7 @@ export function PenetrationHistoryDetail({
         ) : null}
       </section>
 
-      {result ? <PenetrationResultSummary result={result} plannedSlots={record.summary.totalSlots} /> : null}
+      {result ? <PenetrationResultSummary result={result} questionListId={questionListId} plannedSlots={record.summary.totalSlots} historyId={record.id} showRawAnswers={showRawAnswers} /> : null}
       <details className="rounded-lg border border-slate-200 bg-white p-3">
         <summary className="cursor-pointer py-2 text-sm font-medium text-slate-600">检测记录详情 · 时间、采样与信源</summary>
         <div className="grid grid-cols-2 divide-x divide-y divide-slate-100 sm:grid-cols-4 sm:divide-y-0">
@@ -691,7 +695,7 @@ export function PenetrationHistoryDetail({
           <AlertCircle className="h-10 w-10 text-rose-300" />
           <h4 className="mt-3 text-sm font-semibold text-slate-700">本次任务没有形成可展示的检测结果</h4>
           <p className="mt-1 max-w-lg text-xs leading-5 text-slate-500">
-            失败原因和当时的输入已经保存，可用于排查；未完成的模型槽位不会进入渗透率统计。
+            失败原因和当时的输入已经保存，可用于排查；未完成的模型槽位不会进入提及率统计。
           </p>
         </section>
       ) : (
@@ -720,9 +724,11 @@ export function PenetrationHistoryDetail({
 
           {result.aggregated.questionStats?.length ? (
             <QuestionRankingPanel
+              id={questionListId}
               stats={result.aggregated.questionStats}
               subjectType={subjectType}
               onViewAnswers={showRawAnswers ? viewAnswers : undefined}
+              recommendation={result.aggregated.recommendation ? { report: result.aggregated.recommendation, byModel: result.byModel, historyId: record.id, showRawAnswers } : undefined}
             />
           ) : null}
 
@@ -731,7 +737,7 @@ export function PenetrationHistoryDetail({
           <div className="grid min-w-0 gap-4 xl:grid-cols-2">
             <section className="flex min-h-[380px] min-w-0 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
               <div className="mb-3 text-xs font-semibold text-[#1677FF]">
-                {subjectType === "person" ? "同行人物可见度" : "全品牌渗透率"} Top {Math.min(10, result.aggregated.industryShare.length)}
+                {subjectType === "person" ? "同行人物可见度" : "全品牌提及率"} Top {Math.min(10, result.aggregated.industryShare.length)}
               </div>
               <div className="min-h-0 flex-1">
                 <IndustryShareChart
@@ -744,7 +750,7 @@ export function PenetrationHistoryDetail({
               </div>
             </section>
             <section className="flex min-h-[380px] min-w-0 flex-col overflow-hidden rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
-              <div className="mb-3 text-xs font-semibold text-[#1677FF]">各模型渗透率对比</div>
+              <div className="mb-3 text-xs font-semibold text-[#1677FF]">各模型提及率对比</div>
               <div className="min-h-0 flex-1">
                 <ModelRateTrend
                   compact
@@ -779,6 +785,7 @@ export function PenetrationHistoryDetail({
               items={record.dashboard.brandVoice}
               defaultVisible={8}
               subjectType={subjectType}
+              rateLabel="提及率"
             />
           </section>
 
@@ -868,17 +875,15 @@ function RequestSnapshot({ record }: { record: PenetrationHistoryRecord }) {
           ) : null}
           <SnapshotField
             label="选择的模型"
-            value={record.request.models.map(model => MODEL_LABELS[model]).join("、") || "-"}
+            value={modelList(record.request.models)}
           />
           <SnapshotField
             label="实际执行模型"
-            value={(record.request.activeModels || record.request.models)
-              .map(model => MODEL_LABELS[model])
-              .join("、") || "-"}
+            value={modelList(record.request.activeModels || record.request.models)}
           />
           <SnapshotField label="官网" value={record.request.website || "-"} />
           {(record.request.skippedModels || []).length > 0 ? (
-            <SnapshotField label="未进入检测" value={record.request.skippedModels.join("、")} />
+            <SnapshotField label="未进入检测" value={<SkippedModels notices={record.request.skippedModels} />} />
           ) : null}
           <div className="sm:col-span-2">
             <div className="text-[10px] font-semibold text-slate-400">疑问句</div>
@@ -894,7 +899,11 @@ function RequestSnapshot({ record }: { record: PenetrationHistoryRecord }) {
   )
 }
 
-function SnapshotField({ label, value }: { label: string; value: string }) {
+function modelList(models: ModelKey[]) {
+  return models.length ? <span className="flex flex-wrap gap-2">{models.map(model => <ModelIdentity key={model} model={model} />)}</span> : "—"
+}
+
+function SnapshotField({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div>
       <div className="text-[10px] font-semibold text-slate-400">{label}</div>
@@ -1041,7 +1050,7 @@ function HistoryRawAnswers({
                     : "border border-slate-200 bg-white text-slate-600 hover:border-sky-200 hover:text-[#1677FF]"
                 }`}
               >
-                <ModelAvatar model={model} size="xs" />
+                <ModelAvatar model={model} size="xs" decorative />
                 {MODEL_LABELS[model]}
                 {Object.prototype.hasOwnProperty.call(byModel, model)
                   ? ` · ${focus
@@ -1129,7 +1138,7 @@ function HistoryAnswerItem({
       <div className="mt-3 pl-5">
         <div className="flex flex-wrap gap-1.5 text-[10px]">
           <span className="rounded border border-blue-100 bg-blue-50 px-1.5 py-0.5 text-blue-700">
-            {searchModeLabel(item.searchMode)}
+            {detectedSearchLabel(item) ?? searchModeLabel(item.searchMode)}
           </span>
           <span className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-slate-600">
             {item.promptPurity === "raw_question_only" ? "独立纯净提问" : "联网辅助提问"}

@@ -1,7 +1,12 @@
 import "server-only"
 
-import { getPenetrationHistoryRecordScope } from "@/lib/penetration/history-store"
-import { getClientAccountLink } from "@/lib/client-accounts"
+import {
+  getPenetrationHistoryOverviewRecord,
+  getPenetrationHistoryRecord,
+  getPenetrationHistoryRecordScope,
+  listPenetrationHistoryRecords,
+} from "@/lib/penetration/history-store"
+import { getClientAccountLink, type ClientAccountLink } from "@/lib/client-accounts"
 import {
   getClientExecutionPublicationPolicy,
   penetrationHistoryPublication,
@@ -10,8 +15,10 @@ import {
   requireOperationAccess,
   type OperationAccessContext,
 } from "@/lib/team-access"
-import type { TeamPermissionAction } from "@/lib/team-permissions"
-import type { PenetrationHistoryListItem } from "@/types"
+import { hasTeamPermission, type TeamPermissionAction } from "@/lib/team-permissions"
+import { penetrationOverviewResult } from "@/lib/penetration/recommendation-summary"
+import { historyRecordWithCurrentFigures } from "@/lib/penetration/history-view"
+import type { PenetrationHistoryListItem, PenetrationResult } from "@/types"
 
 export async function requirePenetrationHistoryAccess(input: {
   historyId: string
@@ -63,6 +70,47 @@ export async function getPenetrationHistoryViewerPolicy(input: {
     visible: publication === "full",
     canViewRawAnswers: publication === "full"
       && link.penetrationResultDetail === "full",
+  }
+}
+
+export async function filterClientWorkspacePenetration(
+  link: ClientAccountLink,
+  result: PenetrationResult | undefined,
+): Promise<PenetrationResult | undefined> {
+  if (!result?.generatedAt || !hasTeamPermission(link.permissionKeys, "penetration", "view")) {
+    return undefined
+  }
+  const policy = await getClientExecutionPublicationPolicy(link.dataOwnerUserId, link.clientId)
+  if (
+    policy.defaultPenetration !== "full"
+    && !Object.values(policy.overrides).some(entry => entry.publication === "full")
+  ) return undefined
+
+  // Live results can contain a newer partial run. Only return a saved report
+  // with this exact result timestamp and an explicit permission to view it.
+  for (let page = 1; ; page += 1) {
+    const history = await listPenetrationHistoryRecords(link.dataOwnerUserId, {
+      clientId: link.clientId,
+      page,
+      pageSize: 50,
+    })
+    for (const item of history.items) {
+      if (penetrationHistoryPublication(policy, { historyId: item.id }) !== "full") continue
+      const overview = await getPenetrationHistoryOverviewRecord(link.dataOwnerUserId, item.id)
+      if (overview?.result?.generatedAt !== result.generatedAt) continue
+      if (link.penetrationResultDetail === "summary") {
+        if (overview.result.aggregated.recommendation || overview.request.subjectType === "person") {
+          return penetrationOverviewResult(overview.result, false)
+        }
+        const saved = await getPenetrationHistoryRecord(link.dataOwnerUserId, item.id)
+        if (!saved?.result || saved.result.generatedAt !== result.generatedAt) return undefined
+        const refreshed = await historyRecordWithCurrentFigures(overview, saved.result.byModel, link.dataOwnerUserId)
+        return refreshed.result ? penetrationOverviewResult(refreshed.result, false) : undefined
+      }
+      const visibleResult = (await getPenetrationHistoryRecord(link.dataOwnerUserId, item.id))?.result
+      return visibleResult?.generatedAt === result.generatedAt ? visibleResult : undefined
+    }
+    if (!history.hasMore) return undefined
   }
 }
 

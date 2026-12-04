@@ -15,11 +15,11 @@ import {
   X,
 } from "lucide-react"
 import type {
-  UserNotification,
   UserNotificationSnapshot,
   UserNotificationType,
 } from "@/lib/admin-payment-request-types"
 import { notifyDesktop } from "@/lib/desktop-runtime"
+import { useNotificationToasts } from "./notification-toast-provider"
 
 const POLL_INTERVAL_MS = 20_000
 
@@ -94,7 +94,7 @@ export function UserNotificationCenter({
   })
   const [open, setOpen] = useState(false)
   const [mounted, setMounted] = useState(false)
-  const [toast, setToast] = useState<UserNotification | null>(null)
+  const { pushToasts } = useNotificationToasts("user")
   const inFlight = useRef(false)
   const shown = useRef(new Set<string>())
 
@@ -109,15 +109,29 @@ export function UserNotificationCenter({
       if (!response.ok) return
       const next = await response.json() as UserNotificationSnapshot
       setSnapshot(next)
-      const fresh = next.notifications.find(item => !item.readAt && !shown.current.has(item.id))
-      if (fresh) {
-        shown.current.add(fresh.id)
-        setToast(fresh)
+      const fresh = next.notifications.filter(item => !item.readAt && !shown.current.has(item.id))
+      if (fresh.length > 0) {
+        fresh.forEach(item => shown.current.add(item.id))
+        pushToasts(fresh.map(item => {
+          const meta = notificationMeta(item.type, item.metadata)
+          const Icon = meta.Icon
+          return {
+            id: item.id,
+            context: "账户消息",
+            title: item.title,
+            body: item.body,
+            icon: <Icon />,
+            iconClassName: meta.iconClass,
+            href: item.actionUrl || "/account",
+            actionLabel: meta.actionLabel,
+            onAction: () => { void markRead([item.id]) },
+          }
+        }))
         void notifyDesktop({
-          id: `message:${fresh.id}`,
-          title: fresh.title,
-          body: fresh.body,
-          actionUrl: fresh.actionUrl,
+          id: `message:${fresh[0].id}`,
+          title: fresh.length > 1 ? `您有 ${fresh.length} 条新消息` : fresh[0].title,
+          body: fresh[0].body,
+          actionUrl: fresh[0].actionUrl,
         })
       }
     } catch {
@@ -125,7 +139,7 @@ export function UserNotificationCenter({
     } finally {
       inFlight.current = false
     }
-  }, [])
+  }, [pushToasts])
 
   useEffect(() => {
     const timer = window.setTimeout(() => setMounted(true), 0)
@@ -251,29 +265,7 @@ export function UserNotificationCenter({
         document.body,
       ) : null}
 
-      {toast ? (
-        <aside className="fixed right-3 top-16 z-[100] w-[calc(100vw-1.5rem)] max-w-sm overflow-hidden rounded-xl border border-[#B7D9FF] bg-white shadow-2xl shadow-[#0958D9]/20 sm:right-6 sm:top-20" role="status" aria-live="polite">
-          <div className="h-1 bg-gradient-to-r from-[#1677FF] via-[#00C8FF] to-[#13C2C2]" />
-          <div className="p-4">
-            <div className="flex items-start gap-3">
-              {(() => {
-                const meta = notificationMeta(toast.type, toast.metadata)
-                const Icon = meta.Icon
-                return <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ring-1 ${meta.iconClass}`}><Icon className="h-5 w-5" /></span>
-              })()}
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-semibold text-slate-900">{toast.title}</div>
-                <div className="mt-1 text-xs leading-5 text-slate-600">{toast.body}</div>
-              </div>
-              <button type="button" onClick={() => setToast(null)} className="rounded-md p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700" aria-label="关闭消息提醒"><X className="h-4 w-4" /></button>
-            </div>
-            <div className="mt-3 flex justify-end gap-2">
-              <button type="button" onClick={() => setToast(null)} className="rounded-lg px-3 py-2 text-xs font-medium text-slate-600 transition hover:bg-slate-100">稍后查看</button>
-              <Link href={toast.actionUrl || "/account"} onClick={() => { void markRead([toast.id]); setToast(null) }} className="rounded-lg bg-gradient-to-r from-[#1677FF] to-[#00AEEA] px-3 py-2 text-xs font-semibold text-white">{notificationMeta(toast.type, toast.metadata).actionLabel}</Link>
-            </div>
-          </div>
-        </aside>
-      ) : null}
+
     </>
   )
 }

@@ -40,31 +40,4 @@ function Field({
   )
 }
 
-function FieldGroup({
-  title,
-  description,
-  action,
-  className,
-  children,
-}: {
-  title: React.ReactNode
-  description?: React.ReactNode
-  action?: React.ReactNode
-  className?: string
-  children: React.ReactNode
-}) {
-  return (
-    <section className={cn("geo-panel", className)}>
-      <div className="geo-panel-header">
-        <div className="min-w-0">
-          <div className="geo-panel-title">{title}</div>
-          {description ? <div className="geo-panel-description">{description}</div> : null}
-        </div>
-        {action ? <div className="shrink-0">{action}</div> : null}
-      </div>
-      <div className="geo-panel-content">{children}</div>
-    </section>
-  )
-}
-
-export { Field, FieldGroup }
+export { Field }

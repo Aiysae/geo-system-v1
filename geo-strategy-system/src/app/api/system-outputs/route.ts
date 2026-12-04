@@ -16,6 +16,7 @@ const MODULES = new Set<SystemOutputModule>([
   "research",
   "diagnosis",
   "difficulty",
+  "keyword",
 ])
 const KINDS = new Set<SystemOutputKind>([
   "penetration_analysis",
@@ -23,6 +24,12 @@ const KINDS = new Set<SystemOutputKind>([
   "competitor_comparison",
   "website_diagnosis",
   "difficulty_assessment",
+  "keyword_extraction",
+  "keyword_advantages",
+  "keyword_strategy",
+  "keyword_website_prompt",
+  "keyword_titles",
+  "keyword_questions",
 ])
 const STATUSES = new Set<SystemOutputStatus>([
   "succeeded",

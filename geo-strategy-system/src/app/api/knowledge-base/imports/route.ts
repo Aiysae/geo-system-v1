@@ -12,7 +12,7 @@ import {
 } from "@/lib/knowledge-import/parser"
 import {
   createKnowledgeImportRecord,
-  findKnowledgeImportByRequest,
+  KnowledgeImportRequestConflict,
   getPublicWorkspaceKnowledgeImport,
   listWorkspaceKnowledgeImports,
   patchKnowledgeImportRecord,
@@ -34,6 +34,7 @@ function noStore(response: NextResponse): NextResponse {
 
 function errorResponse(error: unknown): NextResponse {
   const message = error instanceof Error ? error.message : "资料导入失败"
+  if (error instanceof KnowledgeImportRequestConflict) return noStore(NextResponse.json({ error: message }, { status: 409 }))
   const status = isKnowledgeImportAccessError(error)
     ? 403
     : /(请选择|缺失|无效|不支持|超过|空文件|没有可提取|扫描件|最多)/.test(message)
@@ -81,16 +82,6 @@ export async function POST(request: NextRequest) {
       teamId,
       action: "edit",
     })
-    const existing = await findKnowledgeImportByRequest(access.actorUserId, requestId)
-    if (existing) {
-      const visible = await getPublicWorkspaceKnowledgeImport(
-        existing.id,
-        access.dataOwnerUserId,
-        clientId,
-      )
-      if (visible) return noStore(NextResponse.json({ import: visible, reused: true }))
-    }
-
     const uploaded = form.getAll("files").filter((value): value is File => value instanceof File)
     validateKnowledgeImportFiles(uploaded.map(file => ({ name: file.name, size: file.size })))
     const parsed: Awaited<ReturnType<typeof parseKnowledgeImportFile>>[] = []
@@ -135,6 +126,10 @@ export async function POST(request: NextRequest) {
       requestId,
       files: originalFiles,
     })
+    if (record.backgroundJobId || record.status !== "queued") {
+      const visible = await getPublicWorkspaceKnowledgeImport(record.id, access.dataOwnerUserId, clientId)
+      return noStore(NextResponse.json({ import: visible, reused: true }))
+    }
     const created = await createBackgroundJob({
       kind: "knowledgeImport",
       clientId,
@@ -148,7 +143,8 @@ export async function POST(request: NextRequest) {
     })
     if (!created.ok) {
       const detail = await created.response.json().catch(() => ({})) as { error?: string }
-      await patchKnowledgeImportRecord(record.id, current => {
+      if (created.response.status !== 409) await patchKnowledgeImportRecord(record.id, current => {
+        if (current.status !== "queued" || current.backgroundJobId) return
         current.status = "failed"
         current.stage = "资料提炼任务创建失败"
         current.error = detail.error || "后台任务创建失败"
@@ -158,6 +154,7 @@ export async function POST(request: NextRequest) {
       }))
     }
     await patchKnowledgeImportRecord(record.id, current => {
+      if (current.status !== "queued" || current.backgroundJobId) return
       current.backgroundJobId = created.job.id
       current.status = "extracting"
       current.stage = "正在提炼可审核的事实资料"

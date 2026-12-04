@@ -6,6 +6,7 @@ import type { SearchSourceEvent } from "../src/lib/llm/openai-compat"
 import type { PenetrationRequestAudit } from "../src/types"
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "geo-penetration-web-"))
+delete process.env.DATABASE_URL
 process.env.KV_BACKEND = "file"
 process.env.LOCAL_KV_FILE = path.join(tempDir, "kv.json")
 process.env.DASHSCOPE_API_KEY = "test-dashscope-key"
@@ -530,6 +531,12 @@ try {
   const ernieAudits: PenetrationRequestAudit[] = []
   const ernieAnswer = await chatErnie({
     ...baseArgs,
+    // This suite covers the native Baidu route explicitly; the configured
+    // external-search routes have their own ernie-search-mode coverage.
+    runtimeOverride: {
+      vendor: "ernie", baseUrl: "https://qianfan.baidubce.com/v2", chatPath: "/chat/completions",
+      apiKey: "test-baidu-key", model: "ernie-5.1", extra: { penetrationSearchProvider: "baidu" },
+    },
     onSearchSources: event => ernieEvents.push(event),
     onRequestAudit: audit => ernieAudits.push(audit),
   })

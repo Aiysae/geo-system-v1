@@ -57,6 +57,15 @@ function isTrustedAppUrl(value, appUrl) {
     && PRODUCTION_HOSTS.has(target.hostname)
   }
 
+function canRequestRecording(pageUrl, appUrl, details, mediaTypes) {
+  const page = parseUrl(pageUrl)
+  const frame = parseUrl(details?.requestingUrl)
+  if (!page || !frame || !details.isMainFrame || !isTrustedAppUrl(page.href, appUrl)) return false
+  if (page.origin !== frame.origin || page.pathname !== frame.pathname) return false
+  return /^\/(?:premium-card\/[a-f0-9]{32}|account\/premium\/cards\/[^/]+)\/?$/.test(page.pathname)
+    && mediaTypes?.length === 1 && mediaTypes[0] === "audio"
+}
+
 function isSafeExternalUrl(value) {
   const target = parseUrl(value)
   if (!target || !EXTERNAL_PROTOCOLS.has(target.protocol)) return false
@@ -64,6 +73,43 @@ function isSafeExternalUrl(value) {
     return false
   }
   return true
+}
+
+// Keep this list in sync with the reviewed server-side provider definitions.
+function isOfficialAuthorizationUrl(value) {
+  if (typeof value !== "string" || value.length > 4096) return false
+  const url = parseUrl(value)
+  if (!url || url.username || url.password || url.hash) return false
+  const q = url.searchParams
+  if (url.origin === "https://mp.weixin.qq.com" && url.pathname === "/cgi-bin/componentloginpage") {
+    const required = ["component_appid","pre_auth_code","redirect_uri","auth_type","category_id_list"]
+    if (required.some(k=>q.getAll(k).length!==1)||q.getAll("biz_appid").length>1||[...q.keys()].some(k=>!required.includes(k)&&k!=="biz_appid")) return false
+    const isApp = v => typeof v==="string" && /^wx[a-f0-9]{16}$/i.test(v)
+    const categories=(q.get("category_id_list")||"").split("|")
+    if (!isApp(q.get("component_appid")) || !/^[A-Za-z0-9._@=+/-]{1,256}$/.test(q.get("pre_auth_code")||"") || q.get("auth_type")!=="1" ||
+        categories.some(n=>!["7","11","100"].includes(n)) || new Set(categories).size!==categories.length || (q.has("biz_appid")&&!isApp(q.get("biz_appid")))) return false
+    const cb = parseUrl(q.get("redirect_uri"))
+    return !!cb && cb.protocol==="https:"&&!cb.port&&!cb.username&&!cb.password&&PRODUCTION_HOSTS.has(cb.hostname)&&!cb.hash&&
+      cb.pathname==="/api/publishing-official/wechat/callback"&&[...cb.searchParams.keys()].join(",")==="state"&&/^[A-Za-z0-9_-]{43}$/.test(cb.searchParams.get("state")||"")
+  }
+  if (url.origin !== "https://open.douyin.com" || url.pathname !== "/platform/oauth/connect/") return false
+  if (["client_key", "response_type", "redirect_uri", "scope", "state"].some(k => q.getAll(k).length !== 1)) return false
+  if (Array.from(q.keys()).some(k => !["client_key","response_type","redirect_uri","scope","state"].includes(k))) return false
+  if (!q.get("client_key") || !q.get("state") || q.get("response_type") !== "code" || !["user_info","user_info,video.create.bind"].includes(q.get("scope"))) return false
+  const cb = parseUrl(q.get("redirect_uri"))
+  return !!cb && cb.protocol === "https:" && !cb.port && !cb.username && !cb.password
+    && PRODUCTION_HOSTS.has(cb.hostname) && cb.pathname === "/api/publishing-official/callback" && !cb.search && !cb.hash
+}
+
+function officialUpdateFallback(platform, version) {
+  const base = "https://github.com/Aiysae/geo-system-v1/releases"
+  const suffix = platform === "win32" ? "win-x64.exe" : platform === "darwin" ? "mac-universal.dmg" : ""
+  const channel = platform === "win32" ? "windows" : platform === "darwin" ? "mac" : ""
+  if(!channel) return "https://shitugeo.top/"
+  if(typeof version !== "string" || !/^(?:0|[1-9][0-9]{0,7})(?:\.(?:0|[1-9][0-9]{0,7})){2}$/.test(version)||version==="1.0.0") {
+    return "https://shitugeo.top/api/desktop/download/"+channel+"?channel=stable"
+  }
+  return base + "/download/desktop-v" + version + "/Shitu-GEO-" + version + "-" + suffix
 }
 
 function safeInternalUrl(value, appUrl) {
@@ -106,7 +152,10 @@ function sanitizeFilename(value) {
 
 module.exports = {
   DEFAULT_APP_URL,
+  canRequestRecording,
   PRODUCTION_HOSTS,
+  officialUpdateFallback,
+  isOfficialAuthorizationUrl,
   isSafeExternalUrl,
   isTrustedAppUrl,
   normalizeAppUrl,

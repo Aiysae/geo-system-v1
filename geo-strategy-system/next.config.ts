@@ -4,6 +4,9 @@ const lowMemoryBuild = process.env.GEO_LOW_MEMORY_BUILD === "1";
 const skipBuildTypecheck = process.env.GEO_SKIP_BUILD_TYPECHECK === "1";
 
 const nextConfig: NextConfig = {
+  // Keep loopback origins intact: localhost normalization otherwise turns a
+  // customer-host rewrite into an external round trip and drops its tenant headers.
+  skipProxyUrlNormalize: true,
   allowedDevOrigins: ["127.0.0.1", "192.168.43.92"],
   typescript: {
     // ECS deployments run `tsc --noEmit` on the runner before this build.
@@ -34,6 +37,15 @@ const nextConfig: NextConfig = {
           { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=()" },
         ],
       },
+      // Keep the one-time authorization code out of Referer on the clean callback redirect.
+      ...["/api/publishing-official/callback", "/api/publishing-official/wechat/callback", "/api/publishing-official/wechat/events"].map(source => ({
+        source,
+        headers: [{ key: "Referrer-Policy", value: "no-referrer" }],
+      })),
+      ...["/workspace", "/premium-card/:cardId", "/account/premium/cards/:clientId"].map(source => ({
+        source,
+        headers: [{ key: "Permissions-Policy", value: "camera=(), microphone=(self), geolocation=(), payment=()" }],
+      })),
     ];
   },
 };

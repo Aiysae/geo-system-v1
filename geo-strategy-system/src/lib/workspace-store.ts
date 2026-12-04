@@ -90,6 +90,25 @@ function backend(): "postgres" | "file" {
   return process.env.DATABASE_URL ? "postgres" : "file"
 }
 
+export { backend as workspaceStoreBackend }
+
+export class SignedWorkspaceError extends WorkspaceValidationError {
+  constructor() {
+    super("此客户编号已绑定高级版合同。请保留签约档案，为其他品牌创建新的客户编号。")
+    this.name = "SignedWorkspaceError"
+  }
+}
+
+// Workspaces also run on installations that have never opened a premium plan.
+// The signed contract (including expired terms) permanently owns its brand ID.
+async function assertWorkspaceIdIsUnsigned(db: PoolClient, userId: string, clientId: string) {
+  const installed = await db.query("SELECT to_regclass('geo_premium_subscriptions') IS NOT NULL AS installed")
+  if (!installed.rows[0].installed) return
+  const signed = await db.query(`SELECT 1 FROM geo_premium_subscriptions
+    WHERE owner_user_id=$1 AND client_id=$2 LIMIT 1`, [userId, clientId])
+  if (signed.rowCount) throw new SignedWorkspaceError()
+}
+
 function pool(): Pool {
   if (workspaceGlobal.__geoWorkspacePool) return workspaceGlobal.__geoWorkspacePool
   const connectionString = String(process.env.DATABASE_URL || "").trim()
@@ -221,20 +240,43 @@ export async function mutateWorkspaceClientLatest(args: {
   throw lastConflict || new Error("云端数据并发更新失败")
 }
 
-export async function deleteWorkspaceClient(userId: string, clientId: string): Promise<boolean> {
+export async function deleteWorkspaceClient(userId: string, clientId: string, expectedVersions?: WorkspaceVersions): Promise<boolean> {
+  function checkVersion(current: SyncedClient) {
+    if (!expectedVersions) return
+    const changed = WORKSPACE_SECTIONS.filter(section => expectedVersions[section] !== current.versions[section])
+    if (changed.length) throw new WorkspaceConflictError(current, changed)
+  }
   if (backend() === "postgres") {
     await ensureWorkspaceSchema()
-    const result = await pool().query(
-      `UPDATE geo_workspace_clients
-       SET deleted_at = NOW(), updated_at = NOW()
-       WHERE user_id = $1 AND id = $2 AND deleted_at IS NULL`,
-      [userId, clientId],
-    )
-    return Boolean(result.rowCount)
+    const db = await pool().connect()
+    try {
+      await db.query("BEGIN")
+      // Activation locks this same live row before binding its contract. An
+      // awaiting deletion sees the committed receipt before mutating anything.
+      const live = await db.query(`SELECT id FROM geo_workspace_clients
+        WHERE user_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE`, [userId, clientId])
+      if (live.rowCount) {
+        if (expectedVersions) {
+          const current = await selectPostgresClient(db, userId, clientId, false)
+          if (current) checkVersion(current)
+        }
+        await assertWorkspaceIdIsUnsigned(db, userId, clientId)
+        await db.query(`UPDATE geo_workspace_clients SET deleted_at=NOW(), updated_at=NOW()
+          WHERE user_id=$1 AND id=$2`, [userId, clientId])
+      }
+      await db.query("COMMIT")
+      return Boolean(live.rowCount)
+    } catch (error) {
+      await db.query("ROLLBACK")
+      throw error
+    } finally {
+      db.release()
+    }
   }
   return withFileState(state => {
     const record = fileUser(state, userId).clients[clientId]
     if (!record || record.deletedAt) return false
+    if (expectedVersions) checkVersion(syncedFromRecord(record))
     record.deletedAt = new Date().toISOString()
     return true
   }, true)
@@ -284,7 +326,15 @@ function patchedRecord(
   for (const section of WORKSPACE_SECTIONS) sections[section] ||= {}
   for (const [field, value] of Object.entries(patch) as [keyof Client, unknown][]) {
     const section = sectionForClientField(field)
-    if (section) sections[section]![field] = value
+    if (!section) continue
+    const previousKnowledge = record.sections.knowledgeBase?.knowledgeBase as Client["knowledgeBase"]
+    // Older clients save a whole knowledge base without the newer persona field.
+    if (field === "knowledgeBase" && value && typeof value === "object"
+      && !("audiencePersonas" in value) && previousKnowledge?.audiencePersonas?.length) {
+      sections[section]![field] = { ...value, audiencePersonas: previousKnowledge.audiencePersonas }
+    } else {
+      sections[section]![field] = value
+    }
   }
   for (const field of unsetFields) {
     const section = sectionForClientField(field)
@@ -564,6 +614,9 @@ async function importPostgresClients(
 
 async function insertPostgresRecord(db: PoolClient, userId: string, record: WorkspaceRecord): Promise<void> {
   const client = composeClientData(record.sections)
+  // Covers both explicit creation and legacy import, including tombstones
+  // left by older releases. A fresh record cannot inherit historical orders.
+  await assertWorkspaceIdIsUnsigned(db, userId, client.id)
   await db.query(
     `DELETE FROM geo_workspace_clients
      WHERE user_id = $1 AND id = $2 AND deleted_at IS NOT NULL`,

@@ -7,7 +7,7 @@ import { listAiCredentialRouteHealth } from "@/lib/ai-credential-route-health"
 import { MODEL_LABELS } from "@/lib/model-labels"
 import { getAdminNotificationEmails } from "@/lib/recharge-notification-email"
 import type { ModelKey } from "@/types"
-import type { AiCredentialFailureClass, AiCredentialVendor } from "@/types/ai-credentials"
+import type { AiCredentialFailureClass, AiCredentialRouteHealth, AiCredentialVendor } from "@/types/ai-credentials"
 
 // Accounts that stopped for a reason only an admin can fix: unpaid balance,
 // a dead key, a service not switched on. The router already routes around
@@ -32,6 +32,7 @@ const ISSUE_REASONS: Partial<Record<AiCredentialFailureClass, string>> = {
 
 export async function listAiCredentialAccountIssues(
   vendors?: AiCredentialVendor[],
+  routeFilter?: (route: AiCredentialRouteHealth) => boolean,
 ): Promise<AiCredentialAccountIssue[]> {
   const credentials = (await listAiCredentialsPublic())
     .filter(credential => credential.enabled && (!vendors || vendors.includes(credential.vendor)))
@@ -43,6 +44,7 @@ export async function listAiCredentialAccountIssues(
       item.credentialId === credential.id
       && item.state === "action_required"
       && ISSUE_REASONS[item.failureClass]
+      && (!routeFilter || routeFilter(item))
     ))
     if (!route) continue
     issues.push({

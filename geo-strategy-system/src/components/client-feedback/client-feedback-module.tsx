@@ -1,10 +1,11 @@
 "use client"
 
+import { shanghaiDateOnly as today } from "@/lib/penetration/automation-time"
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import { createPortal } from "react-dom"
 import {
-  Activity,
   ArrowLeft,
   CalendarDays,
   Check,
@@ -30,6 +31,7 @@ import {
   X,
 } from "lucide-react"
 import BatchEvidenceImportDialog from "@/components/client-feedback/batch-evidence-import-dialog"
+import { ModuleIcon } from "@/components/ui/module-icon"
 import ClientOverview from "@/components/client-feedback/client-overview"
 import ClientFeedbackReportView from "@/components/client-feedback/client-feedback-report-view"
 import FeedbackAutomationPanel from "@/components/client-feedback/feedback-automation-panel"
@@ -40,6 +42,7 @@ import {
   type ClientExecutionActionGroup,
 } from "@/lib/client-feedback/action-groups"
 import { toUserFacingError } from "@/lib/user-facing-errors"
+import { buildWorkspaceResultUrl, WORKSPACE_NAVIGATION_EVENT } from "@/lib/workspace-navigation"
 import type {
   ClientExecutionAction,
   ClientExecutionProfile,
@@ -112,15 +115,6 @@ const CATEGORY_OPTIONS: Array<{ value: ClientExecutionAction["category"]; label:
 const CATEGORY_LABELS = Object.fromEntries(CATEGORY_OPTIONS.map(item => [item.value, item.label])) as Record<string, string>
 CATEGORY_LABELS.penetration_check = "疑问句检测"
 
-function today(): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date())
-}
-
 function dateOnly(value: string): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value.slice(0, 10)
@@ -178,7 +172,7 @@ function calendarCells(month: string): Array<string | null> {
   return cells
 }
 
-export default function ClientFeedbackModule({ client }: { client: Client }) {
+export default function ClientFeedbackModule({ client, overviewOnly = false }: { client: Client; overviewOnly?: boolean }) {
   const [payload, setPayload] = useState<Payload | null>(null)
   const [profileDraft, setProfileDraft] = useState<ClientExecutionProfile | null>(null)
   const [loading, setLoading] = useState(true)
@@ -723,14 +717,13 @@ export default function ClientFeedbackModule({ client }: { client: Client }) {
 
   return (
     <div className="space-y-5">
-      <ClientOverview reports={payload.reports} profile={payload.profile} onOpenReport={setPreviewReport} />
+      {payload.accessMode === "client" || payload.reports.some(report => report.status === "published") ? <ClientOverview reports={payload.reports} profile={payload.profile} onOpenReport={setPreviewReport} /> : null}
       <section className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-        <div className="grid gap-px bg-[#CFE4F7] sm:grid-cols-2 lg:grid-cols-[1.25fr_.75fr_.75fr_.75fr]">
+        {payload.accessMode === "client" ? <div className="grid gap-px bg-[#CFE4F7] sm:grid-cols-2 lg:grid-cols-[1.25fr_.75fr_.75fr_.75fr]">
           <div className="bg-slate-50 p-5 text-slate-900">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-600">
-              <Activity className="h-4 w-4" />项目执行进度
+              <ModuleIcon module="feedback" className="h-4 w-4" />项目执行进度
             </div>
-            <h2 className="mt-3 break-words text-2xl font-bold">{client.name}</h2>
             <p className="mt-2 text-sm text-slate-600">
               正式执行日期 {payload.profile.startDate}
               {payload.profile.endDate ? ` 至 ${payload.profile.endDate}` : ""}
@@ -747,7 +740,7 @@ export default function ClientFeedbackModule({ client }: { client: Client }) {
               <p className="mt-2 text-xl font-bold text-[#0958D9]">{item.value}</p>
             </div>
           ))}
-        </div>
+        </div> : <h2 className="px-4 py-4 text-base font-semibold text-slate-900">执行记录与报告</h2>}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E3EDF6] px-4 py-3">
           <div className="flex min-w-0 items-center gap-3">
             <span className="text-xs text-slate-600">阶段</span>
@@ -780,6 +773,7 @@ export default function ClientFeedbackModule({ client }: { client: Client }) {
         </div>
       </section>
 
+      {!overviewOnly ? <>
       {error ? <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div> : null}
       {notice ? <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700"><Check className="h-4 w-4" />{notice}</div> : null}
 
@@ -819,18 +813,18 @@ export default function ClientFeedbackModule({ client }: { client: Client }) {
           {payload.canManageVisibility ? (
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E7EFF6] bg-[#F8FBFF] px-4 py-2.5">
               <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-[#526A83]">未单独设置的检测默认展示</span>
+                <span className="text-xs font-semibold text-[#526A83]">检测报告默认可见范围</span>
                 <select
-                  value={payload.publicationPolicy?.defaultPenetration || "full"}
+                  value={payload.publicationPolicy?.defaultPenetration || "internal"}
                   disabled={pending === "publication-default" || customerActionPreview}
                   onChange={event => void saveDefaultPenetrationPublication(
                     event.target.value as ClientExecutionActionPublication,
                   )}
                   className="h-8 rounded-md border border-[#C8D9E8] bg-white px-2 text-xs font-semibold text-[#38536E] outline-none focus:border-[#1677FF] disabled:opacity-50"
                 >
-                  <option value="full">动作和完整报告</option>
-                  <option value="summary">只展示动作</option>
                   <option value="internal">仅内部可见</option>
+                  <option value="summary">只展示动作</option>
+                  <option value="full">动作和完整报告</option>
                 </select>
               </div>
               <button
@@ -1299,6 +1293,19 @@ export default function ClientFeedbackModule({ client }: { client: Client }) {
           onImported={handleBatchImported}
         />
       ) : null}
+
+      </> : <section className="px-1 py-2" aria-label="最近执行记录">
+        {payload.actions.length > 0 ? <>
+          <h2 className="text-base font-semibold text-slate-900">最近执行记录</h2>
+          <ul className="mt-3 divide-y divide-slate-200">{payload.actions.slice(0, 5).map(action => <li key={action.id} className="flex items-start justify-between gap-4 py-3">
+            <span className="min-w-0 text-sm leading-6 text-slate-700">{action.title}</span>
+            <span className="shrink-0 text-xs leading-6 text-slate-500">{dateOnly(action.occurredAt)}</span>
+          </li>)}</ul>
+        </> : null}
+        <Link href={buildWorkspaceResultUrl({ clientId: client.id, module: "feedback" })}
+          onNavigate={event => { event.preventDefault(); window.dispatchEvent(new CustomEvent(WORKSPACE_NAVIGATION_EVENT, { detail: { url: buildWorkspaceResultUrl({ clientId: client.id, module: "feedback" }) } })) }}
+          className="mt-3 inline-flex min-h-10 items-center gap-2 rounded-lg border border-[#B7D9FF] px-4 text-sm font-medium text-[#0958D9] hover:bg-blue-50">查看执行记录与周月报<ChevronRight className="h-4 w-4" /></Link>
+      </section>}
 
       {previewReport ? createPortal(
         <div

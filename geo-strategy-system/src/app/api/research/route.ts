@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
+import { handlePremiumContentRequest } from "@/lib/premium/content-request"
 import { createHash } from "crypto"
 import type {
   AnalysisSubjectType,
@@ -655,6 +656,8 @@ async function handler(req: NextRequest) {
   let reservation: CreditReservation | null = null
   try {
     const body = record(await req.json())
+    const premium = await handlePremiumContentRequest(req, body, "research")
+    if (premium) return premium
     const mode: ResearchMode = body.mode === "hypothesis" ? "hypothesis" : "ai"
     const sourceMode: ResearchSourceMode = body.sourceMode === "manual" ? "manual" : "module"
     const subjectType = normalizeAnalysisSubjectType(body.subjectType)

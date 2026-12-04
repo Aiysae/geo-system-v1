@@ -1,8 +1,7 @@
 "use client"
 
-import { MODEL_LABELS } from "@/lib/model-labels"
 import { isSameBrand } from "@/lib/score-utils"
-import ModelAvatar from "@/components/model-avatar"
+import { ModelIdentity } from "@/components/model-identity"
 import type { IndustryShareItem, ModelKey } from "@/types"
 
 interface Props {
@@ -37,10 +36,7 @@ export default function BrandModelMatrix({ items, ourBrand, limit = 8 }: Props) 
             <th className="px-2 py-2 text-right font-medium">整体</th>
             {models.map(model => (
               <th key={model} className="px-2 py-2 text-center font-medium">
-                <span className="inline-flex items-center gap-1">
-                  <ModelAvatar model={model} size="xs" />
-                  {MODEL_LABELS[model]}
-                </span>
+                <ModelIdentity model={model} />
               </th>
             ))}
           </tr>

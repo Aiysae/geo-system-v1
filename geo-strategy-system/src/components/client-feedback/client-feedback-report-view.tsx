@@ -147,7 +147,7 @@ export default function ClientFeedbackReportView({
     <article className="feedback-report mx-auto w-full max-w-6xl overflow-hidden rounded-lg border border-slate-200 bg-white text-slate-900 print:max-w-none print:rounded-none print:border-0 print:shadow-none">
       <header className="border-b border-slate-200 bg-white px-5 py-3 sm:px-6 sm:py-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <h1 className="max-w-3xl break-words text-2xl font-semibold leading-snug text-slate-900">{snapshot.reportTitle}</h1>
+          <h1 className="geo-display-title max-w-3xl break-words text-2xl font-semibold leading-snug text-slate-900">{snapshot.reportTitle}</h1>
           <span className="rounded-md bg-blue-50 px-3 py-1 text-sm font-medium text-blue-800">{report.type === "weekly" ? "周度反馈" : "月度反馈"}</span>
         </div>
         <p className="mt-2 break-words text-base text-slate-700">{snapshot.subjectName} · {snapshot.clientName}</p>

@@ -6,7 +6,9 @@ import {
   getFeaturePrice,
   type FeaturePriceKey,
 } from "@/lib/pricing"
-import type { ArticlePromptKey, BackgroundJobKind } from "@/types"
+import type { ArticleMethodologySelection, ArticlePromptKey, BackgroundJobKind } from "@/types"
+import { resolveArticleOutputKind } from "@/lib/content-output"
+import { resolveArticlePromptKey } from "@/lib/geo-methodology/registry"
 
 type TaskDefinition = {
   endpoint: string
@@ -29,9 +31,18 @@ export function resolveBackgroundTask(kind: BackgroundJobKind, payload: unknown)
   const body = record(payload)
   switch (kind) {
     case "articleGeneration": {
-      const promptKey = String(body.promptKey || "") as ArticlePromptKey
+      const submittedPromptKey = String(body.promptKey || "") as ArticlePromptKey
+      if (!ARTICLE_PROMPT_PRICE_KEYS[submittedPromptKey]) throw new Error("请选择有效的文章 Prompt")
+      resolveArticleOutputKind(submittedPromptKey, body.outputKind)
+      const promptKey = resolveArticlePromptKey({
+        promptKey: submittedPromptKey,
+        selection: record(body.methodology) as unknown as ArticleMethodologySelection,
+        coreQuestion: String(body.coreQuestion || "").trim().slice(0, 500),
+        questionCategory: String(body.questionCategory || "").trim().slice(0, 120),
+        questionIntent: String(body.questionIntent || "").trim().slice(0, 300),
+        primarySubject: String(body.brandName || body.clientName || "").trim().slice(0, 120),
+      })
       const featureKey = ARTICLE_PROMPT_PRICE_KEYS[promptKey]
-      if (!featureKey) throw new Error("请选择有效的文章 Prompt")
       return {
         endpoint: "/api/article-generation",
         featureKey,
@@ -105,6 +116,8 @@ export function resolveBackgroundTask(kind: BackgroundJobKind, payload: unknown)
         units: 1,
         label: getFeaturePrice("keywordStrategyGenerate").label,
       }
+    case "keywordTitles":
+      return { endpoint: "/api/geo-strategy/titles", featureKey: "keywordStrategyGenerate", units: 1, label: "关键词策略 · 标题生成" }
     case "keywordWebsitePrompt":
       return {
         endpoint: "/api/geo-strategy/website-prompt",
@@ -121,6 +134,14 @@ export function resolveBackgroundTask(kind: BackgroundJobKind, payload: unknown)
         label: getFeaturePrice(featureKey).label,
       }
     }
+    case "imageTextGeneration":
+    case "imageTextImage":
+      return {
+        endpoint: kind === "imageTextGeneration" ? "/api/image-text/run" : "/api/image-text/images/run",
+        featureKey: kind,
+        units: 1,
+        label: getFeaturePrice(kind).label,
+      }
   }
 }
 
@@ -146,7 +167,10 @@ export function isBackgroundJobKind(value: unknown): value is BackgroundJobKind 
     "knowledgeImport",
     "keywordAdvantages",
     "keywordStrategy",
+    "keywordTitles",
     "keywordWebsitePrompt",
     "videoProduction",
+    "imageTextGeneration",
+    "imageTextImage",
   ].includes(String(value))
 }

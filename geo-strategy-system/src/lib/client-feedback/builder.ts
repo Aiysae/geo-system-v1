@@ -1,7 +1,7 @@
 import "server-only"
 
 import { randomUUID } from "crypto"
-import { getPenetrationHistoryRecord } from "@/lib/penetration/history-store"
+import { getPenetrationHistoryOverviewRecord } from "@/lib/penetration/history-store"
 import {
   executionCounters,
   getClientFeedbackReport,
@@ -17,38 +17,20 @@ import {
 } from "@/lib/client-feedback/publication"
 import {
   listClientFeedbackHistory,
+  metricSnapshot,
   selectFeedbackMetricRecords,
   usableFeedbackMetricRecord,
 } from "@/lib/client-feedback/metrics"
-import type { Client, PenetrationHistoryListItem, PenetrationHistoryRecord } from "@/types"
+import type { Client, PenetrationHistoryListItem } from "@/types"
 import type {
   ClientExecutionAction,
   ClientExecutionProfile,
   ClientExecutionPublicationPolicy,
   ClientFeedbackActionDaySummary,
   ClientFeedbackContentAttribution,
-  ClientFeedbackMetricSnapshot,
   ClientFeedbackPeriod,
   ClientFeedbackReport,
 } from "@/types/client-feedback"
-
-function metricSnapshot(record: PenetrationHistoryListItem | undefined): ClientFeedbackMetricSnapshot | null {
-  if (!record) return null
-  return {
-    penetrationRate: record.summary.penetrationRate,
-    balancedPenetrationRate: record.summary.balancedPenetrationRate ?? null,
-    modelCount: record.summary.modelCount,
-    questionCount: record.summary.questionCount,
-    completedSlots: record.summary.completedSlots,
-    totalSlots: record.summary.totalSlots,
-    sourceCount: record.summary.sourceCount,
-    uniqueSourceCount: record.summary.uniqueSourceCount || 0,
-    uniqueDomainCount: record.summary.uniqueDomainCount || 0,
-    sampleConfidence: record.summary.sampleConfidence,
-    completedAt: record.completedAt || record.updatedAt,
-    historyRecordId: record.id,
-  }
-}
 
 function normalizedSet(values: readonly string[]): Set<string> {
   return new Set(values.map(value => value.trim().toLowerCase()).filter(Boolean))
@@ -68,16 +50,37 @@ function overlapRate(left: Set<string>, right: Set<string>): number {
   return union.size > 0 ? overlap / union.size : 0
 }
 
+type ComparisonSample = Pick<PenetrationHistoryListItem, "id" | "status">
+  & { models: string[]; questions: string[] }
+
+async function comparisonSample(
+  ownerUserId: string,
+  clientId: string,
+  selected: PenetrationHistoryListItem | undefined,
+  label: "起始" | "当前",
+): Promise<ComparisonSample | undefined> {
+  if (!selected) return undefined
+  if (selected.rerunReportScope) return { ...selected.rerunReportScope, id: selected.id, status: selected.status }
+  const record = await getPenetrationHistoryOverviewRecord(ownerUserId, selected.id)
+  if (!record || record.clientId !== clientId) throw new Error(`所选${label}检测记录不存在或不属于当前客户`)
+  return {
+    id: record.id,
+    status: record.status,
+    models: record.request.activeModels || record.request.models,
+    questions: record.request.questions,
+  }
+}
+
 function comparability(
-  baseline: PenetrationHistoryRecord | undefined,
-  current: PenetrationHistoryRecord | undefined,
+  baseline: ComparisonSample | undefined,
+  current: ComparisonSample | undefined,
 ): { comparable: boolean; note: string } {
   if (!baseline || !current) return { comparable: false, note: "当前周期还缺少可用于前后对比的有效检测记录" }
   if (baseline.id === current.id) return { comparable: false, note: "当前只有一份有效检测记录，暂不计算变化幅度" }
-  const baselineModels = normalizedSet(baseline.request.activeModels || baseline.request.models)
-  const currentModels = normalizedSet(current.request.activeModels || current.request.models)
-  const baselineQuestions = normalizedSet(baseline.request.questions)
-  const currentQuestions = normalizedSet(current.request.questions)
+  const baselineModels = normalizedSet(baseline.models)
+  const currentModels = normalizedSet(current.models)
+  const baselineQuestions = normalizedSet(baseline.questions)
+  const currentQuestions = normalizedSet(current.questions)
   const modelsMatch = sameSet(baselineModels, currentModels)
   const questionOverlap = overlapRate(baselineQuestions, currentQuestions)
   const recordsComplete = baseline.status === "succeeded" && current.status === "succeeded"
@@ -245,7 +248,7 @@ export async function buildClientFeedbackReport(input: {
     if (existing?.clientId === input.client.id) return existing
   }
   const [historyResult, manualActions, previousReports, publicationPolicy] = await Promise.all([
-    listClientFeedbackHistory(input.ownerUserId, input.client.id),
+    listClientFeedbackHistory(input.ownerUserId, input.client.id, { includeRerunReportScope: true }),
     listClientExecutionActions(input.ownerUserId, input.client.id),
     listClientFeedbackReports(input.ownerUserId, input.client.id),
     getClientExecutionPublicationPolicy(input.ownerUserId, input.client.id),
@@ -258,23 +261,13 @@ export async function buildClientFeedbackReport(input: {
     baselineHistoryRecordId: input.baselineHistoryRecordId,
     currentHistoryRecordId: input.currentHistoryRecordId,
   })
-  const [baselineRecord, currentRecord] = await Promise.all([
-    selected.baseline
-      ? getPenetrationHistoryRecord(input.ownerUserId, selected.baseline.id)
-      : Promise.resolve(null),
-    selected.current
-      ? getPenetrationHistoryRecord(input.ownerUserId, selected.current.id)
-      : Promise.resolve(null),
+  const [baselineSample, currentSample] = await Promise.all([
+    comparisonSample(input.ownerUserId, input.client.id, selected.baseline, "起始"),
+    comparisonSample(input.ownerUserId, input.client.id, selected.current, "当前"),
   ])
-  if (selected.baseline && (!baselineRecord || baselineRecord.clientId !== input.client.id)) {
-    throw new Error("所选起始检测记录不存在或不属于当前客户")
-  }
-  if (selected.current && (!currentRecord || currentRecord.clientId !== input.client.id)) {
-    throw new Error("所选当前检测记录不存在或不属于当前客户")
-  }
-  const baselineMetric = metricSnapshot(selected.baseline)
-  const currentMetric = metricSnapshot(selected.current)
-  const quality = comparability(baselineRecord || undefined, currentRecord || undefined)
+  const baselineMetric = selected.baseline ? metricSnapshot(selected.baseline) : null
+  const currentMetric = selected.current ? metricSnapshot(selected.current) : null
+  const quality = comparability(baselineSample, currentSample)
   const actions = collectClientFeedbackPeriodActions({
     manualActions,
     history,

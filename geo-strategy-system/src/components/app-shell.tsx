@@ -1,7 +1,5 @@
 "use client"
 
-import customerStyle from "./reports/effect-dashboard.module.css"
-
 import { useState, useCallback, useEffect, useRef } from "react"
 import dynamic from "next/dynamic"
 import Link from "next/link"
@@ -13,17 +11,19 @@ import WorkspaceSidebar, {
 } from "@/components/sidebar/workspace-sidebar"
 import { WorkspaceFrame } from "@/components/workspace-frame"
 import { WorkspaceHeader } from "@/components/workspace-header"
+import { WorkspaceHome } from "@/components/workspace-home"
+import { TutuWindowButton } from "@/components/workspace-assistant/tutu-window-link"
+import { WorkspaceAssistant, type TutuPanelHandle } from "@/components/workspace-assistant/workspace-assistant"
+import { canUseWorkspaceAssistant } from "@/lib/workspace-assistant/permissions"
+import { ModuleBadge } from "@/components/ui/module-icon"
 import {
   AlertTriangle,
   ArrowUp,
   Cloud,
-  GraduationCap,
+  FileDown,
   LockKeyhole,
   LoaderCircle,
-  ShieldCheck,
-  Sparkles,
 } from "lucide-react"
-import { useCredits } from "@/components/credits/credits-provider"
 import { useWorkspaceSync } from "@/hooks/use-workspace-sync"
 import type {
   Client,
@@ -31,7 +31,7 @@ import type {
   SystemOutputModule,
   WorkspaceAccountAccess,
 } from "@/types"
-import { getClientSubjectType, getSubjectCopy } from "@/lib/analysis-subject"
+import { getClientSubjectType } from "@/lib/analysis-subject"
 import { hasTeamPermission } from "@/lib/team-permissions"
 import {
   WORKSPACE_SECTIONS,
@@ -39,6 +39,7 @@ import {
 } from "@/lib/workspace-sync"
 import {
   WORKSPACE_NAVIGATION_EVENT,
+  buildWorkspaceResultUrl,
   parseWorkspaceNavigation,
   resolveInitialWorkspaceModule,
   type WorkspaceNavigationTarget,
@@ -72,6 +73,10 @@ const VideoProductionModule = dynamic(
   () => import("@/components/video/video-production-module"),
   { loading: ModuleLoading },
 )
+const ImageTextModule = dynamic(
+  () => import("@/components/image-text/image-text-module"),
+  { loading: ModuleLoading },
+)
 const PublishingPlanModule = dynamic(
   () => import("@/components/publishing-plan/publishing-plan-module"),
   { loading: ModuleLoading },
@@ -85,6 +90,9 @@ const ReportExportDialog = dynamic(
 )
 const ReportHistoryDialog = dynamic(
   () => import("@/components/reports/report-history-dialog"),
+)
+const ClientKnowledgeBaseDialog = dynamic(
+  () => import("@/components/knowledge/client-knowledge-base-dialog").then(module => module.ClientKnowledgeBaseDialog),
 )
 
 function ModuleLoading() {
@@ -112,6 +120,8 @@ function sectionsForDashboardModule(module: DashboardModuleKey): WorkspaceSectio
       return ["core", "knowledgeBase", "keywordStrategy", "articleGeneration", "jobs"]
     case "video":
       return ["core", "keywordStrategy"]
+    case "imageText":
+      return ["core", "knowledgeBase", "keywordStrategy"]
     case "plan":
     case "feedback":
       return ["core"]
@@ -139,6 +149,7 @@ export default function Home({
     if (access.mode === "team") {
       return hasDashboardModulePermission(access.permissionKeys || [], module, "view")
     }
+    if (module === "difficulty") return hasTeamPermission(access.permissionKeys || [], "client", "view")
     if (module === "penetration" || module === "feedback" || module === "plan") {
       return hasDashboardModulePermission(access.permissionKeys || [], module, "view")
     }
@@ -165,13 +176,21 @@ export default function Home({
   const initialModule = restricted && canViewModule("feedback")
     ? "feedback"
     : DASHBOARD_MODULES.find(module => canViewModule(module.key))?.key || "penetration"
+  const [homeActive, setHomeActive] = useState(!initialNavigation?.module || initialNavigation?.view === "overview")
+  const [updatesOpen, setUpdatesOpen] = useState(false)
+  const canUseAssistant = canUseWorkspaceAssistant(access)
+  const assistant = useRef<TutuPanelHandle>(null)
+  const [assistantClient, setAssistantClient] = useState<string | undefined>(undefined)
   const [activeModule, setActiveModule] = useState<DashboardModuleKey>(() => (
     resolveInitialWorkspaceModule(initialNavigation?.module, canViewModule, initialModule)
   ))
-  const {
-    monthlyBalance,
-    monthlyAllowance,
-  } = useCredits()
+  const homeSections: WorkspaceSection[] = ["core"]
+  if (!restricted) {
+    if (access.mode === "standard" || hasTeamPermission(access.permissionKeys || [], "client", "view")) homeSections.push("knowledgeBase")
+    if (canViewModule("article")) homeSections.push("articleGeneration")
+    if (canViewModule("penetration")) homeSections.push("penetration")
+  }
+  const requiredSections = homeActive ? homeSections : sectionsForDashboardModule(activeModule)
   const {
     clients,
     clientDirectory,
@@ -183,6 +202,8 @@ export default function Home({
     showMigration,
     legacyClientCount,
     handleSelect: selectClient,
+    handleDelete,
+    refreshDirectory,
     handleChangeClient,
     ensureSections,
     retry,
@@ -194,50 +215,82 @@ export default function Home({
     restrictedClientId: restricted ? access.clientId : undefined,
     teamId: access.mode === "team" ? access.teamId : undefined,
     initialClientId: initialNavigation?.clientId,
-    sections: sectionsForDashboardModule(activeModule),
+    sections: requiredSections,
   })
   // 移动端抽屉开关。桌面端 (md+) Sidebar 永远可见，该状态被忽略。
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [reportExportPreset, setReportExportPreset] = useState<ReportExportPreset | null>(null)
   const [reportExportClient, setReportExportClient] = useState<Client | null>(null)
-  const [reportHistoryOpen, setReportHistoryOpen] = useState(false)
+  const [reportHistoryOpen, setReportHistoryOpen] = useState(initialNavigation?.view === "report-history")
+  const [knowledgeView, setKnowledgeView] = useState<"knowledge-base" | "audience-personas" | null>(
+    initialNavigation?.view === "knowledge-base" || initialNavigation?.view === "audience-personas" ? initialNavigation.view : null,
+  )
   const [showBackToTop, setShowBackToTop] = useState(false)
   const [resultRefreshKey, setResultRefreshKey] = useState(0)
   const mainScrollRef = useRef<HTMLElement>(null)
+  const knowledgeBaseDirtyRef = useRef(false)
+  const currentNavigationUrlRef = useRef("")
+  const handleKnowledgeUnsavedChange = useCallback((dirty: boolean) => {
+    knowledgeBaseDirtyRef.current = dirty
+  }, [])
+  const confirmLeaveKnowledge = useCallback(() => {
+    if (!knowledgeBaseDirtyRef.current) return true
+    if (!window.confirm("企业资料尚未保存，确认放弃修改并离开？")) return false
+    knowledgeBaseDirtyRef.current = false
+    return true
+  }, [])
 
   const active = clients.find(c => c.id === activeId) ?? null
+  const assistantTeamId = access.mode === "team" ? access.teamId : undefined
   const activeDirectoryEntry = clientDirectory.find(client => client.id === activeId)
-  const requiredSections = sectionsForDashboardModule(activeModule)
   const activeSectionsReady = requiredSections.every(section => loadedSections.includes(section))
 
   const clearResultTarget = useCallback(() => {
     const url = new URL(window.location.href)
     url.searchParams.delete("view")
     url.searchParams.delete("jobId")
+    url.searchParams.delete("imageTextId")
     window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`)
   }, [])
 
   const handleModuleChange = useCallback((module: DashboardModuleKey) => {
-    if (!canViewModule(module)) return
+    if (!canViewModule(module) || !confirmLeaveKnowledge()) return false
     clearResultTarget()
     setActiveModule(module)
+    setHomeActive(false)
     setSidebarOpen(false)
     setReportExportPreset(null)
     setReportExportClient(null)
     setReportHistoryOpen(false)
-  }, [canViewModule, clearResultTarget])
+    setKnowledgeView(null)
+    return true
+  }, [canViewModule, clearResultTarget, confirmLeaveKnowledge, setActiveModule, setHomeActive, setSidebarOpen, setReportExportPreset, setReportExportClient, setReportHistoryOpen, setKnowledgeView])
 
   useEffect(() => {
+    if (!currentNavigationUrlRef.current) currentNavigationUrlRef.current = window.location.href
     const navigate = (urlValue: string, updateHistory: boolean, forceRefresh = false) => {
+      if (!confirmLeaveKnowledge()) {
+        if (!updateHistory && currentNavigationUrlRef.current) {
+          window.history.pushState({}, "", currentNavigationUrlRef.current)
+        }
+        return
+      }
       const targetUrl = new URL(urlValue, window.location.origin)
       const target = parseWorkspaceNavigation(targetUrl)
       const nextModule = target.module && isDashboardModuleKey(target.module) && canViewModule(target.module)
         ? target.module
         : activeModule
       if (nextModule !== activeModule) setActiveModule(nextModule)
+      setSidebarOpen(false)
+      setReportExportPreset(null)
+      setReportExportClient(null)
+      const nextHome = target.view === "overview" || (!target.module && (!target.view || homeActive))
+      setHomeActive(nextHome)
+      setKnowledgeView(target.view === "knowledge-base" || target.view === "audience-personas" ? target.view : null)
+      setReportHistoryOpen(target.view === "report-history")
       if (target.clientId && clientDirectory.some(client => client.id === target.clientId)) {
         selectClient(target.clientId)
-        void ensureSections(sectionsForDashboardModule(nextModule), target.clientId, forceRefresh)
+        void ensureSections(nextHome ? ["core"] : sectionsForDashboardModule(nextModule), target.clientId, forceRefresh)
           .then(() => {
             if (forceRefresh) setResultRefreshKey(current => current + 1)
           })
@@ -245,6 +298,7 @@ export default function Home({
       if (updateHistory) {
         window.history.pushState({}, "", `${targetUrl.pathname}${targetUrl.search}${targetUrl.hash}`)
       }
+      currentNavigationUrlRef.current = window.location.href
     }
     const onWorkspaceNavigation = (event: Event) => {
       const detail = (event as CustomEvent<{
@@ -265,16 +319,23 @@ export default function Home({
       window.removeEventListener(WORKSPACE_NAVIGATION_EVENT, onWorkspaceNavigation)
       window.removeEventListener("popstate", onPopState)
     }
-  }, [activeModule, canViewModule, clientDirectory, ensureSections, selectClient])
+  }, [activeModule, canViewModule, clientDirectory, confirmLeaveKnowledge, ensureSections, homeActive, selectClient])
 
   useEffect(() => {
     if (!hydrated) return
     const url = new URL(window.location.href)
     if (activeId) url.searchParams.set("clientId", activeId)
     else url.searchParams.delete("clientId")
-    url.searchParams.set("module", activeModule)
+    if (homeActive) {
+      url.searchParams.delete("module")
+      if (!["knowledge-base", "audience-personas", "report-history"].includes(url.searchParams.get("view") || "")) url.searchParams.set("view", "overview")
+    } else {
+      url.searchParams.set("module", activeModule)
+      if (url.searchParams.get("view") === "overview") url.searchParams.delete("view")
+    }
     window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`)
-  }, [activeId, activeModule, hydrated])
+    currentNavigationUrlRef.current = window.location.href
+  }, [activeId, activeModule, homeActive, hydrated])
 
   useEffect(() => {
     const scrollContainer = mainScrollRef.current
@@ -292,43 +353,41 @@ export default function Home({
 
   return (
     <WorkspaceFrame
-      className={restricted ? customerStyle.customerShell : ""}
       sidebarOpen={sidebarOpen}
       onCloseSidebar={() => setSidebarOpen(false)}
       mainRef={mainScrollRef}
       sidebar={
         <WorkspaceSidebar
-          active={activeModule}
+          active={homeActive ? null : activeModule}
+          homeActive={homeActive}
           onChange={handleModuleChange}
-          client={active}
+          client={active || activeDirectoryEntry || null}
+          brands={access.mode === "standard" ? clientDirectory : undefined}
+          onBrandChange={access.mode !== "standard" ? undefined : id => {
+            if (!confirmLeaveKnowledge()) return
+            clearResultTarget()
+            setKnowledgeView(null)
+            selectClient(id)
+            setSidebarOpen(false)
+          }}
           access={access}
-          monthlyCredits={monthlyBalance}
-          monthlyAllowance={monthlyAllowance}
           open={sidebarOpen}
           onClose={() => setSidebarOpen(false)}
         />
       }
       header={
         <WorkspaceHeader
-          title={active?.name || "市场情报工作台"}
-          subtitle={access.mode === "client"
-            ? "客户专属工作台 · GEO 全链路操作工具"
-            : access.mode === "team"
-              ? `${access.teamName || "团队空间"} · GEO 全链路协作`
-            : `${active?.industry ? `${active.industry} · ` : ""}GEO 全链路操作工具`}
+          title={homeActive ? "工作台" : DASHBOARD_MODULES.find(module => module.key === activeModule)?.label || "工作台"}
+          module={homeActive ? "overview" : activeModule}
+          subtitle=""
           helpHref={`/help#module-${activeModule}`}
           onOpenSidebar={() => setSidebarOpen(true)}
-          onExportReport={active && access.canCreateReports ? () => {
-            void ensureSections(WORKSPACE_SECTIONS).then(fullClient => {
-              if (!fullClient) return
-              setReportExportClient(fullClient)
-              setReportExportPreset({})
-            })
-          } : undefined}
-          onOpenReportHistory={canOpenReportHistory ? () => setReportHistoryOpen(true) : undefined}
+          updatesOpen={updatesOpen}
+          onUpdatesOpenChange={setUpdatesOpen}
           syncState={syncState}
           onRetrySync={retry}
           access={access}
+          brandClientId={access.mode === "standard" ? activeId || undefined : undefined}
           adminNotifier={adminNotifier}
           taskNotifier={taskNotifier}
           userNotifier={userNotifier}
@@ -336,11 +395,44 @@ export default function Home({
       }
       overlays={
         <>
+          {canUseAssistant && (active || !restricted && hydrated && !activeId) && <WorkspaceAssistant ref={assistant}
+            key={JSON.stringify([userId, assistantTeamId, active?.id])}
+            userId={userId} clientId={active?.id || ""} clientName={active?.name || "企业目录"} teamId={assistantTeamId}
+            clientPortal={restricted}
+            onClientDeleted={id => { setAssistantClient(""); handleDelete(id, true) }}
+            onSelectClient={id => {
+              if (!confirmLeaveKnowledge()) return
+              setAssistantClient(id)
+              void refreshDirectory()
+              selectClient(id)
+            }}
+            canAddMaterials={!!active && (access.mode === "standard" || access.mode === "team" && !access.teamReadOnly && (
+              hasTeamPermission(access.permissionKeys || [], "client", "edit") || hasTeamPermission(access.permissionKeys || [], "article", "edit")
+              || hasTeamPermission(access.permissionKeys || [], "feedback", "manage")))}
+            canDownload={access.mode === "standard" || hasTeamPermission(access.permissionKeys || [], "article", "export")}
+            initiallyOpen={assistantClient === (active?.id || "") || initialNavigation?.view === "assistant" && (!initialNavigation.clientId || initialNavigation.clientId === active?.id) && initialNavigation.teamId === assistantTeamId}
+          />}
+          {knowledgeView && active && (access.mode === "standard" || (access.mode === "team" && hasTeamPermission(access.permissionKeys || [], "client", "view"))) ? <ClientKnowledgeBaseDialog
+            key={`${active.id}:${knowledgeView}`}
+            initialView={knowledgeView === "audience-personas" ? "personas" : undefined}
+            clientId={active.id}
+            clientName={active.name}
+            subjectType={getClientSubjectType(active)}
+            subjectName={active.ourBrand || active.name}
+            teamId={access.mode === "team" ? access.teamId : undefined}
+            canEdit={access.mode === "standard" || (!access.teamReadOnly && hasTeamPermission(access.permissionKeys || [], "client", "edit"))}
+            onUnsavedChange={handleKnowledgeUnsavedChange}
+            onClose={() => {
+              setKnowledgeView(null)
+              clearResultTarget()
+              void ensureSections(["core", "knowledgeBase"], active.id, true)
+            }}
+          /> : null}
           {showBackToTop ? (
             <button
               type="button"
               onClick={scrollToTop}
-              className="no-print fixed bottom-5 right-4 z-40 flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br from-[#1677FF] to-[#00AEEA] text-white shadow-[0_14px_34px_-12px_rgba(0,119,255,0.82)] ring-1 ring-white/70 transition hover:-translate-y-0.5 hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1677FF] focus-visible:ring-offset-2 sm:bottom-7 sm:right-7"
+              className={`no-print fixed right-4 z-40 flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br from-[#1677FF] to-[#00AEEA] text-white shadow-[0_14px_34px_-12px_rgba(0,119,255,0.82)] ring-1 ring-white/70 transition hover:-translate-y-0.5 hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1677FF] focus-visible:ring-offset-2 sm:right-7 ${active && canUseAssistant ? "bottom-[4.5rem] sm:bottom-20" : "bottom-5 sm:bottom-7"}`}
               aria-label="回到页面顶部"
               title="回到顶部"
             >
@@ -404,6 +496,18 @@ export default function Home({
         <EmptyState access={access} />
       ) : !activeSectionsReady ? (
         <ModuleLoading />
+      ) : homeActive && !(restricted && canViewModule("feedback")) ? (
+        <WorkspaceHome
+          key={active.id}
+          client={active}
+          access={access}
+          onModuleChange={module => window.dispatchEvent(new CustomEvent(WORKSPACE_NAVIGATION_EVENT, {
+            detail: { url: buildWorkspaceResultUrl({ clientId: active.id, teamId: access.mode === "team" ? access.teamId : undefined, module }) },
+          }))}
+          onOpenKnowledge={() => setKnowledgeView("knowledge-base")}
+          onOpenUpdates={() => setUpdatesOpen(true)}
+          assistantLink={canUseAssistant && <TutuWindowButton onOpen={button => assistant.current?.open(button)} />}
+        />
       ) : (
         // key={active.id}：切换客户时强制 Dashboard 整子树重挂载，
         // 彻底清空各 Module 内的 isDetecting/loading/progress 等运行时状态，根治状态泄露。
@@ -412,7 +516,9 @@ export default function Home({
           client={active}
           onChangeClient={handleChangeClient}
           access={access}
-          activeModule={activeModule}
+          activeModule={homeActive ? "feedback" : activeModule}
+          homeOnly={homeActive}
+          onOpenReportHistory={canOpenReportHistory ? () => setReportHistoryOpen(true) : undefined}
           onExportReport={preset => {
             void ensureSections(WORKSPACE_SECTIONS).then(fullClient => {
               if (!fullClient) return
@@ -521,16 +627,14 @@ function EmptyState({ access }: { access: WorkspaceAccountAccess }) {
   const teamSpace = access.mode === "team"
   const canManageTeam = access.teamRole === "owner" || access.teamRole === "admin"
   return (
-    <div className="flex min-h-[calc(100vh-56px)] flex-col items-center justify-center px-6 py-16 animate-fade-in-up">
-      <div className="mb-7 flex h-20 w-20 items-center justify-center rounded-lg bg-gradient-to-br from-[#2F54EB] via-[#1677FF] to-[#00C8FF] shadow-[0_18px_40px_-22px_rgba(22,119,255,0.72)]">
-        <Sparkles className="h-12 w-12 text-white" />
-      </div>
+    <div className="flex min-h-[calc(100vh-56px)] flex-col items-center justify-center px-6 py-16">
+      <ModuleBadge module={teamSpace ? "team" : "brand"} size="lg" className="mb-7" />
       <h2 className="geo-display-title text-center text-2xl text-slate-900 sm:text-3xl">
         {restricted
           ? "客户面板暂不可用"
           : teamSpace
             ? "团队暂未共享客户档案"
-            : "还没有可用的客户档案"}
+            : "从创建企业开始"}
       </h2>
       <p className="text-sm text-slate-500 mt-3 max-w-md text-center leading-relaxed">
         {restricted
@@ -539,7 +643,7 @@ function EmptyState({ access }: { access: WorkspaceAccountAccess }) {
             ? canManageTeam
               ? "请在团队协作中选择自己的客户档案并共享给成员，授权后会立即出现在团队工作台。"
               : "团队所有者尚未向你开放客户档案，或原有共享已被收回。请联系团队管理员调整授权。"
-            : "客户资料已统一移到“我的主页”管理。新建或选择客户后，即可进入对应工作台。"}
+            : "创建企业后导入介绍、产品和案例，即可写文章、查看效果或制作官网。"}
       </p>
       {!restricted ? (
         <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
@@ -547,9 +651,8 @@ function EmptyState({ access }: { access: WorkspaceAccountAccess }) {
             href={teamSpace ? "/account?tab=teams" : "/account?tab=clients"}
             className="inline-flex h-10 items-center justify-center rounded-lg bg-gradient-to-r from-[#1677FF] to-[#00AEEA] px-5 text-xs font-semibold text-white shadow-sm"
           >
-            {teamSpace ? "打开团队协作" : "管理我的客户"}
+            {teamSpace ? "打开团队协作" : "创建企业"}
           </Link>
-          <Link href="/workspace/tutorial?manual=1" className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-[#B7D9FF] bg-white px-4 text-xs font-semibold text-[#0958D9]"><GraduationCap className="h-4 w-4" />新手体验教程</Link>
         </div>
       ) : null}
     </div>
@@ -562,15 +665,17 @@ function Dashboard({
   onExportReport,
   access,
   activeModule,
+  onOpenReportHistory,
+  homeOnly = false,
 }: {
   client: Client
   onChangeClient: (patch: Partial<Client>) => void
   onExportReport: (preset: ReportExportPreset) => void
   access: WorkspaceAccountAccess
   activeModule: DashboardModuleKey
+  onOpenReportHistory?: () => void
+  homeOnly?: boolean
 }) {
-  const subjectType = getClientSubjectType(client)
-  const subjectCopy = getSubjectCopy(subjectType)
   const teamCanOperate = access.mode !== "team"
     || (
       !access.teamReadOnly
@@ -585,44 +690,18 @@ function Dashboard({
     && activeModule !== "feedback") || !teamCanOperate
   const moduleOnChange = readOnlyModule ? () => undefined : onChangeClient
 
+  const hasExportableResult = activeModule === "penetration" ? Boolean(client.penetration)
+    : activeModule === "research" ? Boolean(client.research || client.competitorCompare)
+      : activeModule === "diagnosis" ? Boolean(client.diagnosis)
+        : activeModule === "difficulty" ? Boolean(client.difficultyAssessments?.length)
+          : activeModule === "keyword" ? Boolean(client.keywordStrategy?.strategyPlan)
+            : false
+
   return (
-    <div className="geo-page-wrap animate-fade-in-up py-3 md:py-4 print-container">
-      {!(access.mode === "client" && activeModule === "feedback") && <header className="mb-4 overflow-hidden rounded-lg border border-slate-200 bg-white">
-        <div className="flex min-h-[76px] flex-wrap items-center justify-between gap-4 px-5 py-4">
-        <div>
-          <div className="mb-1 text-xs text-slate-600">
-            当前客户 · {subjectCopy.modeLabel}
-          </div>
-          <h1 className="break-words text-xl font-semibold text-slate-900">
-            {client.name}
-          </h1>
-          {client.industry && (
-            <span className="mt-1.5 inline-flex items-center gap-1.5 text-xs text-slate-600">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#00C8FF]"></span>
-              {client.industry}
-            </span>
-          )}
-          {access.mode === "client" ? (
-            <span className="mt-2 inline-flex items-center gap-1.5 rounded-md bg-slate-100 px-2 py-1 text-xs font-medium text-slate-700">
-              <LockKeyhole className="h-3 w-3" />
-              客户专属授权
-            </span>
-          ) : null}
-          {access.mode === "team" ? (
-            <span className="mt-2 inline-flex items-center gap-1.5 rounded-md bg-slate-100 px-2 py-1 text-xs font-medium text-slate-700">
-              <ShieldCheck className="h-3 w-3" />
-              {access.teamName || "团队协作"} · {access.teamRole === "owner" ? "所有者" : access.teamRole === "admin" ? "管理员" : "成员"}
-            </span>
-          ) : null}
-        </div>
-        <div className="text-xs text-slate-600">
-          创建于 {new Date(client.createdAt).toLocaleDateString("zh-CN")}
-        </div>
-        </div>
-      </header>}
+    <div className="geo-page-wrap py-3 md:py-4 print-container">
 
       <section className="mt-1 md:mt-2">
-        {readOnlyModule ? (
+        {readOnlyModule && activeModule !== "difficulty" ? (
           <div className="mb-3 flex items-start gap-2 rounded-lg border border-[#91CAFF] bg-[#EAF5FF] px-3 py-2.5 text-xs leading-5 text-[#0958D9] no-print">
             <LockKeyhole className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             {access.mode === "team"
@@ -631,11 +710,11 @@ function Dashboard({
           </div>
         ) : null}
         <fieldset
-          disabled={readOnlyModule}
-          aria-disabled={readOnlyModule}
+          disabled={readOnlyModule && activeModule !== "imageText" && activeModule !== "difficulty"}
+          aria-disabled={readOnlyModule && activeModule !== "difficulty"}
           className={readOnlyModule ? "min-w-0 opacity-[0.92]" : "min-w-0"}
           onClickCapture={event => {
-            if (!readOnlyModule) return
+            if (!readOnlyModule || activeModule === "imageText" || activeModule === "difficulty") return
             const target = event.target as HTMLElement
             if (target.closest("a,button,input,textarea,select,[role='button']")) {
               event.preventDefault()
@@ -673,6 +752,9 @@ function Dashboard({
         {activeModule === "difficulty" && (
           <DifficultyAssessmentModule
             client={client}
+            audience={access.mode==="client"?"customer":"service"}
+            viewOnly={readOnlyModule}
+            quoteAvailable={access.mode==="standard" || (access.mode==="team" && hasTeamPermission(access.permissionKeys || [],"client","view") && hasTeamPermission(access.permissionKeys || [],"penetration","view"))}
             onChangeClient={moduleOnChange}
             onExportReport={onExportReport}
           />
@@ -685,10 +767,10 @@ function Dashboard({
           />
         )}
         {activeModule === "plan" && (
-          <PublishingPlanModule client={client} />
+          <PublishingPlanModule client={client} teamId={access.mode === "team" ? access.teamId : undefined} />
         )}
         {activeModule === "article" && (
-          <ArticleGenerationModule client={client} onChangeClient={moduleOnChange} />
+          <ArticleGenerationModule client={client} personalWorkspace={access.mode === "standard"} onChangeClient={moduleOnChange} />
         )}
         {activeModule === "video" && (
           <VideoProductionModule
@@ -696,10 +778,22 @@ function Dashboard({
             teamId={access.mode === "team" ? access.teamId : undefined}
           />
         )}
+        {activeModule === "imageText" && (
+          <ImageTextModule
+            key={`${client.id}:${access.mode === "team" ? access.teamId : "personal"}`}
+            client={client}
+            teamId={access.mode === "team" ? access.teamId : undefined}
+            readOnly={readOnlyModule}
+          />
+        )}
         {activeModule === "feedback" && (
-          <ClientFeedbackModule client={client} />
+          <ClientFeedbackModule client={client} overviewOnly={homeOnly} />
         )}
         </fieldset>
+        {!homeOnly && ["penetration", "research", "diagnosis", "keyword", "feedback"].includes(activeModule) && (onOpenReportHistory || (hasExportableResult && access.canCreateReports)) ? <div className="no-print mt-5 flex flex-wrap items-center justify-end gap-3 border-t border-slate-200 pt-4">
+          {onOpenReportHistory ? <button type="button" onClick={onOpenReportHistory} className="min-h-10 rounded-lg px-3 text-sm font-medium text-[#0958D9] hover:bg-blue-50">历史成果</button> : null}
+          {hasExportableResult && access.canCreateReports ? <button type="button" onClick={() => onExportReport({})} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-200 px-3 text-sm font-medium text-slate-700 hover:bg-slate-50"><FileDown className="h-4 w-4" />导出报告</button> : null}
+        </div> : null}
       </section>
     </div>
   )

@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import type { Client, PenetrationHistoryListItem, PenetrationHistoryRecord } from "../src/types"
+import type { Client, ModelKey, PenetrationHistoryListItem, PenetrationHistoryRecord } from "../src/types"
 
 const directory = await fs.mkdtemp(path.join(os.tmpdir(), "geo-client-feedback-"))
 process.env.KV_BACKEND = "file"
@@ -36,13 +36,14 @@ const {
   saveClientExecutionProfile,
 } = await import("../src/lib/client-feedback/store")
 const { buildClientFeedbackReport } = await import("../src/lib/client-feedback/builder")
-const { selectFeedbackMetricRecords } = await import("../src/lib/client-feedback/metrics")
+const { listClientFeedbackHistory, metricOption, selectFeedbackMetricRecords } = await import("../src/lib/client-feedback/metrics")
 const {
   buildFeedbackAutomationPeriods,
   dueFeedbackAutomationPeriods,
   nextFeedbackAutomationRunAt,
 } = await import("../src/lib/client-feedback/automation-time")
 const { savePenetrationHistoryRecord } = await import("../src/lib/penetration/history-store")
+const { buildPenetrationBatchResult, replacePenetrationModelAnswers } = await import("../src/lib/penetration/result-merge")
 const {
   recordArticleGenerationAttribution,
 } = await import("../src/lib/geo-methodology/attribution")
@@ -62,10 +63,12 @@ const {
   getClientExecutionPublicationPolicy,
   penetrationHistoryActionId,
   penetrationHistoryPublication,
+  publicationForClientViewer,
   sanitizeFeedbackReportForClient,
   setActionPublications,
   setDefaultPenetrationPublication,
 } = await import("../src/lib/client-feedback/publication")
+const { kv } = await import("../src/lib/kv")
 
 const ownerUserId = "feedback-owner"
 const actorUserId = "feedback-operator"
@@ -87,6 +90,44 @@ const client: Client = {
 
 try {
   await createWorkspaceClient(ownerUserId, client)
+  assert.equal(
+    (await getClientExecutionPublicationPolicy(ownerUserId, client.id)).defaultPenetration,
+    "internal",
+    "detections without a stored publication policy must remain internal",
+  )
+  const legacyPolicyKey = `geo:client-feedback:publication-policy:${ownerUserId}:legacy-policy`
+  const legacyOverride = {
+    [penetrationHistoryActionId("legacy-full")]: {
+      publication: "full",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      updatedByUserId: ownerUserId,
+    },
+  }
+  for (const defaultPenetration of [undefined, "invalid", "full", "summary"] as const) {
+    const stored = {
+      ...(defaultPenetration === undefined ? {} : { defaultPenetration }),
+      overrides: legacyOverride,
+    }
+    await kv.set(legacyPolicyKey, stored)
+    const normalized = await getClientExecutionPublicationPolicy(ownerUserId, "legacy-policy")
+    assert.equal(
+      normalized.defaultPenetration,
+      defaultPenetration === "full" || defaultPenetration === "summary"
+        ? defaultPenetration
+        : "internal",
+      "legacy missing or invalid defaults are internal; explicit defaults remain unchanged",
+    )
+    assert.equal(
+      penetrationHistoryPublication(normalized, { historyId: "legacy-full" }),
+      "full",
+      "a saved per-action publication must survive default normalization",
+    )
+    assert.deepEqual(
+      await kv.get(legacyPolicyKey),
+      JSON.parse(JSON.stringify(stored)),
+      "reading legacy policies must not rewrite stored decisions",
+    )
+  }
   const initial = await getClientExecutionProfile(ownerUserId, client.id)
   assert.equal(initial.periodMode, "service")
 
@@ -670,9 +711,18 @@ try {
       actorUserId: "client-viewer",
       viewerUserId: "client-viewer",
     }),
-    "full",
-    "a client's own detection remains visible unless the owner explicitly overrides it",
+    "internal",
+    "a client's own detection still requires the internal publication decision",
   )
+  assert.equal(publicationForClientViewer({
+    ...reportAction,
+    id: penetrationHistoryActionId("history-owned-by-client"),
+    category: "penetration_check",
+    source: "system",
+    createdByUserId: "client-viewer",
+    publication: "full",
+    visibility: "client",
+  }, "client-viewer", defaultHidden), "internal", "calendar visibility must use the current policy")
   const explicitlyHidden = await setActionPublications({
     ownerUserId,
     clientId: client.id,
@@ -687,7 +737,7 @@ try {
       viewerUserId: "client-viewer",
     }),
     "internal",
-    "an explicit per-action rule must override the own-detection fallback",
+    "an explicit per-action rule remains authoritative for client-owned detections",
   )
 
   const published = await publishClientFeedbackReport({
@@ -797,6 +847,71 @@ try {
   const reportsAfterDelete = await listClientFeedbackReports(ownerUserId, client.id)
   assert.equal(reportsAfterDelete.length, 1)
   assert.equal(reportsAfterDelete[0]?.id, report.id)
+
+  // Historical reruns store the merged report alongside counts for the rerun job.
+  const models: ModelKey[] = ["kimi", "doubao", "qwen", "deepseek"]
+  const questions = ["问题一", "问题二", "问题三", "问题四", "问题五"]
+  const repeated = questions.flatMap(question => [question, question])
+  const answer = (question: string, hitOur: boolean) => ({
+    question,
+    answer: hitOur ? client.ourBrand : "另一品牌",
+    topRecommended: null,
+    mentionedBrands: hitOur ? [client.ourBrand] : [],
+    hitOur,
+  })
+  const baseline = storedMetricRecord(metricRecord("four-model-baseline", "2026-02-24T08:00:00Z", 0))
+  baseline.request = { ...baseline.request, questions: repeated, activeModels: models, models }
+  baseline.result = buildPenetrationBatchResult({
+    ...baseline.request,
+    generatedAt: baseline.createdAt,
+    incomingByModel: Object.fromEntries(models.map(model => [model, repeated.map(q => answer(q, false))])),
+    plannedSlots: 40,
+  })
+  baseline.summary = { ...baseline.summary, questionCount: repeated.length, modelCount: 4, completedSlots: 40, totalSlots: 40 }
+  await savePenetrationHistoryRecord(ownerUserId, baseline)
+
+  const rerun = storedMetricRecord(metricRecord("kimi-rerun", "2026-02-25T08:00:00Z", 0))
+  rerun.operation = "model_rerun"
+  rerun.request = { ...rerun.request, operation: rerun.operation, questions, activeModels: ["kimi"], models: ["kimi"] }
+  rerun.result = replacePenetrationModelAnswers({
+    ...rerun.request,
+    base: baseline.result,
+    model: "kimi",
+    incoming: questions.map(q => answer(q, true)),
+    generatedAt: rerun.createdAt,
+    rerun: { jobId: rerun.id, model: "kimi", rerunAt: rerun.createdAt, questionCount: 5, samplesPerQuestion: 1 },
+  })
+  rerun.summary = {
+    ...rerun.summary, questionCount: 5, modelCount: 1, totalSlots: 5, completedSlots: 5,
+    penetrationRate: rerun.result.aggregated.penetrationRate,
+    balancedPenetrationRate: rerun.result.aggregated.categoryBalancedRate,
+  }
+  await savePenetrationHistoryRecord(ownerUserId, rerun)
+  await setActionPublications({
+    ownerUserId, clientId: client.id, actionIds: [penetrationHistoryActionId(rerun.id)],
+    publication: "full", operatorUserId: actorUserId,
+  })
+  const history = await listClientFeedbackHistory(ownerUserId, client.id, { includeRerunReportScope: true })
+  const row = history.items.find(item => item.id === rerun.id)
+  assert.ok(row)
+  const option = metricOption(row)
+  assert.deepEqual(
+    [option.questionCount, option.modelCount, option.completedSlots, option.totalSlots],
+    [5, 4, 40, 40],
+    "selecting a rerun must show the merged report's distinct questions, models and samples",
+  )
+  for (const period of [week, month]) {
+    const feedback = await buildClientFeedbackReport({
+      ownerUserId, actorUserId, client, profile, period,
+      baselineHistoryRecordId: baseline.id, currentHistoryRecordId: rerun.id,
+    })
+    const { current, comparable, penetrationDelta } = feedback.snapshot.comparison
+    assert.ok(current)
+    assert.deepEqual([current.questionCount, current.modelCount, current.completedSlots, current.totalSlots], [5, 4, 40, 40])
+    assert.equal(comparable, true)
+    assert.equal(penetrationDelta, 5 / 40)
+    assert.equal(feedback.snapshot.actions.find(action => action.sourceRecordId === rerun.id)?.quantity, 5)
+  }
 
   assert.throws(
     () => feedbackPeriodForDate(profile, "weekly", "not-a-date"),

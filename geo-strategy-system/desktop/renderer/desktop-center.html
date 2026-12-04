@@ -90,15 +90,19 @@
           <div class="section-heading">
             <div>
               <h2>版本更新</h2>
-              <p>正式发布版会自动检查 GitHub 安全更新</p>
+              <p>发现新版本时提醒，仅在你同意后下载和安装。</p>
             </div>
           </div>
           <div class="update-panel">
             <div>
               <h3 id="update-title">检查客户端版本</h3>
-              <p id="update-message">当前已是最新版本</p>
+              <p id="update-message" aria-live="polite">尚未检查更新</p>
             </div>
-            <button id="check-updates" class="primary-button" type="button">检查更新</button>
+            <div class="update-actions">
+              <button id="check-updates" class="primary-button" type="button">检查更新</button>
+              <button id="later-update" class="secondary-button" type="button" hidden>稍后下载</button>
+              <button id="manual-update" class="secondary-button" type="button" hidden>官方下载</button>
+            </div>
           </div>
         </section>
       </main>

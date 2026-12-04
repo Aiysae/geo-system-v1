@@ -41,7 +41,7 @@ with sync_playwright() as p:
         for a in demo:expect(page.get_by_label('选择账号 '+a['label'],exact=True)).to_be_checked()
         button('宫格视图').click();expect(page.get_by_label('选择账号 演示甲',exact=True)).to_be_checked()
         button('列表视图').click()
-        button('授权账号').click();dialog=page.get_by_role('dialog',name='添加账号',exact=True)
+        button('添加分发账号').click();dialog=page.get_by_role('dialog',name='添加工作台分发账号',exact=True)
         expect(dialog).to_be_visible();expect(dialog.get_by_role('button',name='选择平台 CSDN',exact=True)).to_be_visible()
         assert dialog.get_by_role('button',name='选择平台 ').count()==25
         page.screenshot(path=str(OUT/'新版-添加账号.png'),full_page=True)
@@ -134,7 +134,7 @@ with sync_playwright() as p:
         # Narrow screen keeps overflow inside table region; modal remains usable.
         page.set_viewport_size({'width':390,'height':844});button('账号').click()
         assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
-        button('授权账号').click();expect(page.get_by_role('dialog',name='添加账号',exact=True)).to_be_visible()
+        button('添加分发账号').click();expect(page.get_by_role('dialog',name='添加工作台分发账号',exact=True)).to_be_visible()
         assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
         page.screenshot(path=str(OUT/'新版-手机添加账号.png'),full_page=True)
         page.keyboard.press('Escape')

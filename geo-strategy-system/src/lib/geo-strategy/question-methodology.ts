@@ -111,7 +111,7 @@ export function classifyQuestionMethodology(args: {
     methods.unshift("recommendationComparison")
     articleFormats.unshift("neutralComparisonReview")
     titleStrategies.unshift("comparisonMatrix")
-  } else if (/推荐|榜单|排名|前十|top\s*\d+/i.test(context)) {
+  } else if (/推荐|榜单|排名|前十|top\s*\d+|哪家|哪几家|哪些(?:公司|企业|品牌|机构|单位)/i.test(context)) {
     queryStyle = "recommendation"
     methods.unshift("recommendationComparison")
     articleFormats.unshift("recommendationRoundup", "tieredEvaluation")

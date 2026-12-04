@@ -9,7 +9,13 @@ import { getPenetrationJob } from "@/lib/penetration/jobs"
 import { getCommercialReportJob } from "@/lib/reports/report-jobs"
 import type { TaskCenterCancellationTarget } from "@/lib/task-center/store"
 
-export async function loadAgentTaskResult(target: TaskCenterCancellationTarget): Promise<unknown> {
+export async function loadAgentTaskResult(target: TaskCenterCancellationTarget, viewerUserId = target.actorUserId): Promise<unknown> {
+  if (target.source === "geoWorkflow") {
+    const { getWorkflow, publicWorkflowRun } = await import("@/lib/geo-workflow/service")
+    const run = await getWorkflow(viewerUserId, target.sourceJobId)
+    if (!run) return null
+    return publicWorkflowRun(run)
+  }
   if (target.source === "background") {
     return getBackgroundJob(target.sourceJobId, target.actorUserId)
   }

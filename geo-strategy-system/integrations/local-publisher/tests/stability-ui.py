@@ -37,7 +37,7 @@ with sync_playwright() as p:
   expect(page.get_by_role('heading',name='账号管理',exact=True)).to_be_visible(timeout=60000)
   page.screenshot(path=str(OUT/'before.png'),full_page=True)
   label='稳定性界面验收-'+str(int(time.time()));username='stability-'+str(int(time.time()))
-  btn('授权账号').click();dialog=page.get_by_role('dialog',name='添加账号',exact=True);dialog.get_by_role('button',name='选择平台 本地演示平台',exact=True).click();dialog.get_by_label('账号备注').fill(label);dialog.get_by_role('button',name='添加账号并登录',exact=True).click();login()
+  btn('添加分发账号').click();dialog=page.get_by_role('dialog',name='添加工作台分发账号',exact=True);dialog.get_by_role('button',name='选择平台 本地演示平台',exact=True).click();dialog.get_by_label('账号备注').fill(label);dialog.get_by_role('button',name='添加账号并登录',exact=True).click();login()
   page.get_by_label('搜索账号',exact=True).fill(label);row=page.get_by_role('row').filter(has=page.get_by_text(label,exact=True));expect(row).to_contain_text('状态保存');expect(row).to_contain_text('核验成功')
   post('demo.fault',id=account()['id'],kind='challenge');first=job('验证挑战恢复');until(lambda:task(first)['state']=='waiting_login');expect(row).to_contain_text('待平台验证',timeout=15000);second=job('验证同账号暂停');assert task(second)['state']=='waiting_login'
   page.screenshot(path=str(OUT/'challenge.png'),full_page=True)

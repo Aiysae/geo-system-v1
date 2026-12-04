@@ -3,21 +3,13 @@
 import { useEffect, useId, useState } from "react"
 import type { PenetrationHistoryRecord } from "@/types"
 import { ModelPerformance, QuestionCoverage } from "./detection-breakdown"
-import ModelAvatar from "@/components/model-avatar"
-import { ArrowRight, ArrowUpRight, ArrowDownRight, MoveRight, ChartNoAxesCombined, CircleAlert, MessagesSquare, Layers3, Target, ListChecks, Globe2 } from "lucide-react"
+import { ModelIdentity } from "@/components/model-identity"
+import { ArrowRight, ArrowUpRight, ArrowDownRight, MoveRight, ChartNoAxesCombined, CircleAlert, MessagesSquare, Layers3, ListChecks, Globe2 } from "lucide-react"
 import type { ClientFeedbackMetricComparison, ClientFeedbackReportSnapshot } from "@/types/client-feedback"
 import s from "./effect-dashboard.module.css"
 
 export function rateLabel(value: number | null | undefined) {
   return typeof value === "number" && Number.isFinite(value) ? `${(value * 100).toFixed(1)}%` : "暂无数据"
-}
-
-export function RateBar({ label, rate, detail, warning = false }: { label: string; rate: number | null; detail?: string; warning?: boolean }) {
-  return <div>
-    <div className={s.rowHeader}><span>{label}</span><strong className={warning ? s.warning : undefined}>{rateLabel(rate)}</strong></div>
-    {rate !== null ? <div className={s.track} aria-hidden="true"><div className={`${s.fill} ${warning ? s.amber : ""}`} style={{ width: `${Math.max(0, Math.min(1, rate)) * 100}%` }} /></div> : null}
-    {detail ? <div className={s.rowNote}>{detail}</div> : null}
-  </div>
 }
 
 export function ComparisonChart({ comparison }: { comparison: ClientFeedbackMetricComparison }) {
@@ -52,17 +44,6 @@ export function NextActions({ plans, owner, derived = false }: { plans: string[]
       <p className={s.note}>{derived ? "根据本次检测状态提示" : "按现有计划顺序展示"}{owner ? ` · 负责人：${owner}` : ""}</p>
     </> : <div className={s.empty}><CircleAlert /><span>下一阶段计划待项目负责人确认</span></div>}
   </>
-}
-
-export function CoverageGap({ rate, children }: { rate: number | null; children?: React.ReactNode }) {
-  const known = typeof rate === "number" && Number.isFinite(rate)
-  const gap = known ? 1 - Math.max(0, Math.min(1, rate)) : null
-  return <section className={`${s.panel} ${s.gapPanel}`}>
-    <div className={s.panelHeader}><h3><Target aria-hidden="true" />主要问题在哪</h3><span className={s.badge}>{gap === null ? "待检测" : gap > 0 ? "提及缺口" : "持续观察"}</span></div>
-    <div className={s.gapReading}><strong>{gap === null ? "—" : rateLabel(gap)}</strong><div><b>{gap === null ? "还没有有效检测结果" : gap > 0 ? "有效回答未提及品牌" : "本次有效回答均已提及"}</b><p>{gap === null ? "完成检测后识别覆盖缺口" : "范围：本次检测，不代表整个市场"}</p></div></div>
-    {gap !== null ? <div className={s.coverageTrack} role="img" aria-label={`已提及${rateLabel(rate)}，未提及${rateLabel(gap)}`}><span style={{width: `${(1 - gap) * 100}%`}} /><span style={{width: `${gap * 100}%`}} /></div> : null}
-    {children}
-  </section>
 }
 
 export default function EffectDashboard({ snapshot, plans = snapshot.nextPlan, owner = snapshot.projectOwner }: { snapshot: ClientFeedbackReportSnapshot; plans?: string[]; owner?: string }) {
@@ -100,7 +81,7 @@ export default function EffectDashboard({ snapshot, plans = snapshot.nextPlan, o
     <dl className={s.metrics}>
       <div className={s.metric}><dt><ChartNoAxesCombined aria-hidden="true" />品牌被提及率</dt><dd><span className={s.value}>{valid ? rateLabel(current.penetrationRate) : "—"}</span><div className={s.metricAside}>{typeof delta === "number" ? <span className={`${s.delta} ${tone}`}>{delta > 0 ? "+" : ""}{(delta * 100).toFixed(1)} 个百分点</span> : null}<span className={s.muted}>{typeof delta === "number" ? "较报告基准" : "暂无可比变化"}</span></div></dd></div>
       <div className={s.metric}><dt><MessagesSquare aria-hidden="true" />有效回答</dt><dd><span className={s.value}>{current?.completedSlots ?? "—"}</span><div className={s.metricAside}><b>计划 {current?.totalSlots ?? "—"} 条</b><span className={s.muted}>检测问题 {current?.questionCount ?? "—"} 个</span></div></dd></div>
-      <div className={s.metric}><dt><Layers3 aria-hidden="true" />覆盖模型</dt><dd><span className={s.value}>{current?.modelCount ?? "—"}</span><div className={s.modelIdentities}>{breakdown?.aggregated.perModelRate.filter(model=>model.total>0).map(model=><ModelAvatar key={model.model} model={model.model} size="md"/>)}<span className={s.muted}>本期检测范围</span></div></dd></div>
+      <div className={s.metric}><dt><Layers3 aria-hidden="true" />覆盖模型</dt><dd><span className={s.value}>{current?.modelCount ?? "—"}</span><div className={s.modelIdentities}>{breakdown?.aggregated.perModelRate.filter(model=>model.total>0).map(model=><ModelIdentity key={model.model} model={model.model} size="sm"/>)}<span className={s.muted}>本期检测范围</span></div></dd></div>
     </dl>
     <div className={s.referenceGrid}>
       <section className={`${s.panel} ${s.chartPanel}`}><ComparisonChart comparison={comparison} /><div className={s.chartFoot}><span>本期</span><strong className={tone}>{typeof delta === "number" ? `${delta > 0 ? "+" : ""}${(delta * 100).toFixed(1)} 个百分点` : "暂不判断变化"}</strong></div></section>

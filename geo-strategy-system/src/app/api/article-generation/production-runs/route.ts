@@ -10,6 +10,7 @@ import { getCurrentPublishingPlan } from "@/lib/publishing-plan/store"
 import { publishingPlanForViewer } from "@/lib/publishing-plan/access"
 import { requireOperationAccess, isOperationAccessError } from "@/lib/team-access"
 import { requireUserId } from "@/lib/with-credits"
+import { getAgentInvocationContext } from "@/lib/agent/actor-context"
 import { listWorkspaceClients } from "@/lib/workspace-store"
 import type { ArticleModelProviderKey } from "@/types"
 
@@ -59,7 +60,8 @@ export async function GET(request: NextRequest) {
       listContentProductionRuns(access.dataOwnerUserId, access.clientId, { limit }),
       getCurrentPublishingPlan(access.dataOwnerUserId, access.clientId, true),
     ])
-    const runs = await Promise.all(storedRuns.map(run => (
+    const visible = getAgentInvocationContext() ? storedRuns.filter(run => run.teamId === access.teamId) : storedRuns
+    const runs = await Promise.all(visible.map(run => (
       ["succeeded", "partial", "failed", "cancelled"].includes(run.status)
         ? run
         : syncContentProductionRun(run)
@@ -151,6 +153,7 @@ export async function POST(request: NextRequest) {
       dateFrom,
       dateTo,
       selectedPlatformKeys,
+      audiencePersonaId: text(body.audiencePersonaId, 200) || undefined,
       modelProvider: text(body.modelProvider, 100) as ArticleModelProviderKey || undefined,
       model: text(body.model, 200) || undefined,
     })

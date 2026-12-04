@@ -1,8 +1,12 @@
 "use client"
 
+import { KIND_OPTIONS, EVIDENCE_OPTIONS } from "./knowledge-options"
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { BrandContentCost } from "@/components/credits/brand-content-cost"
 import {
   AlertTriangle,
+  ArrowRight,
   Check,
   ChevronDown,
   Download,
@@ -27,30 +31,6 @@ import type {
 
 const ACCEPTED_FILES = ".doc,.docx,.xlsx,.csv,.pdf,.txt,.md,.jpg,.jpeg,.png,.webp"
 const PAGE_SIZE = 20
-
-const KIND_OPTIONS: Array<{ value: GeoKnowledgeAssetKind; label: string }> = [
-  { value: "identity", label: "主体信息" },
-  { value: "product", label: "产品" },
-  { value: "service", label: "服务" },
-  { value: "advantage", label: "核心优势" },
-  { value: "credential", label: "资质认证" },
-  { value: "report", label: "报告数据" },
-  { value: "case", label: "案例" },
-  { value: "quote", label: "人物引述" },
-  { value: "pricing", label: "价格成本" },
-  { value: "media", label: "媒体资料" },
-  { value: "competitor", label: "竞品资料" },
-  { value: "boundary", label: "适用边界" },
-  { value: "other", label: "其他" },
-]
-
-const EVIDENCE_OPTIONS: Array<{ value: GeoEvidenceLevel; label: string }> = [
-  { value: "official", label: "官方资料" },
-  { value: "primary", label: "一手资料" },
-  { value: "verifiedThirdParty", label: "第三方可核验" },
-  { value: "ownedRecord", label: "内部记录" },
-  { value: "context", label: "背景资料" },
-]
 
 type Versions = Record<string, number>
 type CandidateFilter = "all" | "selected" | "attention"
@@ -84,13 +64,18 @@ export function KnowledgeImportPanel({
   teamId,
   canEdit,
   onCommitted,
+  onCreateArticle,
+  onUnsavedChange,
 }: {
   clientId: string
   teamId?: string
   canEdit: boolean
   onCommitted: (knowledgeBase: ClientKnowledgeBase, versions: Versions) => void
+  onUnsavedChange?: (dirty: boolean) => void
+  onCreateArticle?: () => void
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
+  const pendingUpload = useRef<{ scope: string; files: File[]; requestId: string } | null>(null)
   const [files, setFiles] = useState<File[]>([])
   const [imports, setImports] = useState<KnowledgeImportRecord[]>([])
   const [active, setActive] = useState<KnowledgeImportRecord | null>(null)
@@ -177,8 +162,32 @@ export function KnowledgeImportPanel({
     return candidates
   }, [active?.candidates, filter])
   const selectedCount = active?.candidates.filter(candidate => candidate.selected).length || 0
+  const reviewDirty = active?.status === "review"
+    && JSON.stringify(active.candidates) !== JSON.stringify(imports.find(item => item.id === active.id)?.candidates)
+  const unsaved = files.length > 0 || reviewDirty
+
+  useEffect(() => {
+    onUnsavedChange?.(unsaved)
+    return () => onUnsavedChange?.(false)
+  }, [onUnsavedChange, unsaved])
+
+  useEffect(() => {
+    if (!unsaved) return
+    const protectDraft = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = "" }
+    window.addEventListener("beforeunload", protectDraft)
+    return () => window.removeEventListener("beforeunload", protectDraft)
+  }, [unsaved])
+
+  function openImport(item: KnowledgeImportRecord) {
+    if (reviewDirty && !window.confirm("候选资料的修改尚未入库，确认放弃修改并打开这次记录？")) return
+    setActive(item)
+    setFilter("all")
+    setVisibleCount(PAGE_SIZE)
+    if (["queued", "extracting"].includes(item.status)) void refreshImport(item.id)
+  }
 
   function addFiles(nextFiles: File[]) {
+    if (uploading) return
     const accepted = nextFiles.filter(file => {
       const extension = `.${file.name.split(".").pop()?.toLowerCase() || ""}`
       return ACCEPTED_FILES.split(",").includes(extension)
@@ -195,13 +204,18 @@ export function KnowledgeImportPanel({
 
   async function startImport() {
     if (!canEdit || uploading || files.length === 0) return
+    if (reviewDirty && !window.confirm("候选资料的修改尚未入库，确认放弃修改并提炼新文件？")) return
     setUploading(true)
     setNotice("")
     try {
       const form = new FormData()
       form.set("clientId", clientId)
       if (teamId) form.set("teamId", teamId)
-      form.set("requestId", `kimport_${crypto.randomUUID().replace(/-/g, "")}`)
+      const prior = pendingUpload.current
+      if (!prior || prior.scope !== query || prior.files.length !== files.length || !prior.files.every((file, i) => file === files[i])) {
+        pendingUpload.current = { scope: query, files, requestId: `kimport_${crypto.randomUUID().replace(/-/g, "")}` }
+      }
+      form.set("requestId", pendingUpload.current!.requestId)
       files.forEach(file => form.append("files", file))
       const response = await fetch("/api/knowledge-base/imports", {
         method: "POST",
@@ -212,7 +226,11 @@ export function KnowledgeImportPanel({
         import?: KnowledgeImportRecord
         error?: string
       }
-      if (!response.ok || !payload.import) throw new Error(payload.error || "资料上传失败")
+      if (!response.ok || !payload.import) {
+        if ([400, 401, 402, 403, 404, 413, 422].includes(response.status)) pendingUpload.current = null
+        throw new Error(payload.error || "上传结果待确认，可用当前文件重试或查看导入记录。")
+      }
+      pendingUpload.current = null
       setActive(payload.import)
       setImports(current => [payload.import as KnowledgeImportRecord, ...current.filter(item => item.id !== payload.import?.id)])
       setFiles([])
@@ -302,7 +320,8 @@ export function KnowledgeImportPanel({
 
   return (
     <div className="space-y-4">
-      <section className="overflow-hidden rounded-lg border border-[#D8E7F7] bg-white">
+      <details open={!active || ["failed", "cancelled"].includes(active.status)} className="overflow-hidden rounded-lg border border-[#D8E7F7] bg-white">
+        <summary className="cursor-pointer px-4 py-3 text-sm font-semibold text-slate-800">添加文件资料</summary>
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-4 py-3">
           <div>
             <div className="flex items-center gap-2 text-sm font-bold text-slate-900"><UploadCloud className="h-4 w-4 text-[#1677FF]" />批量导入客户资料</div>
@@ -322,8 +341,11 @@ export function KnowledgeImportPanel({
           <FileArchive className="h-7 w-7 text-[#1677FF]" />
           <div className="mt-2 text-xs font-semibold text-slate-800">Word、Excel、CSV、PDF、文本或图片</div>
           <div className="mt-1 text-[10px] text-slate-400">单个 15MB，单次最多 12 个文件、合计 45MB</div>
+          <div className="mt-1 text-[10px] text-slate-400">每个文件最多提取 90,000 字符，PDF 最多 80 页。超出请拆分后再导入。</div>
+          <div className="mt-1 text-[10px] text-slate-400">PDF 提取文字层，扫描页与图表请转为图片上传。</div>
+          <div className="mt-1 text-[10px] text-slate-400">Excel 最多 30 个工作表、每表 3,000 行，CSV 最多 5,000 行。</div>
           {canEdit ? (
-            <button type="button" onClick={() => inputRef.current?.click()} className="mt-3 h-8 rounded-md border border-[#69B1FF] bg-white px-3 text-[11px] font-semibold text-[#0958D9] hover:bg-blue-50">选择文件</button>
+            <button type="button" disabled={uploading} onClick={() => inputRef.current?.click()} className="mt-3 h-8 rounded-md border border-[#69B1FF] bg-white px-3 text-[11px] font-semibold text-[#0958D9] hover:bg-blue-50">选择文件</button>
           ) : null}
           <input ref={inputRef} type="file" multiple accept={ACCEPTED_FILES} className="hidden" onChange={event => addFiles(Array.from(event.target.files || []))} />
         </div>
@@ -336,16 +358,17 @@ export function KnowledgeImportPanel({
                   <FileText className="h-4 w-4 shrink-0 text-[#1677FF]" />
                   <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-slate-700">{file.name}</span>
                   <span className="text-[10px] text-slate-400">{formatBytes(file.size)}</span>
-                  <button type="button" onClick={() => setFiles(current => current.filter(item => item !== file))} className="text-slate-400 hover:text-rose-600" aria-label={`移除${file.name}`}><X className="h-3.5 w-3.5" /></button>
+                  <button type="button" disabled={uploading} onClick={() => setFiles(current => current.filter(item => item !== file))} className="text-slate-400 hover:text-rose-600" aria-label={`移除${file.name}`}><X className="h-3.5 w-3.5" /></button>
                 </div>
               ))}
             </div>
-            <div className="mt-3 flex justify-end">
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <BrandContentCost clientId={clientId} teamId={teamId} featureKey="keywordExtract" />
               <button type="button" disabled={uploading} onClick={() => void startImport()} className="inline-flex h-9 items-center gap-1.5 rounded-md bg-gradient-to-r from-[#1677FF] to-[#00AEEA] px-4 text-xs font-semibold text-white disabled:opacity-50">{uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <UploadCloud className="h-4 w-4" />}上传并提炼</button>
             </div>
           </div>
         ) : null}
-      </section>
+      </details>
 
       {active ? (
         <section className="overflow-hidden rounded-lg border border-[#D8E7F7] bg-white">
@@ -400,25 +423,31 @@ export function KnowledgeImportPanel({
             </div>
           ) : null}
 
-          {active.status === "completed" ? <div className="flex items-center gap-3 px-4 py-5 text-xs text-emerald-700"><span className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-50"><Check className="h-4 w-4" /></span>本批次已审核入库 {active.approvedCount} 条，可在“资料概览”中继续维护。</div> : null}
+          {active.status === "completed" ? (
+            <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-5">
+              <div className="flex items-center gap-3 text-xs text-emerald-700">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-50"><Check className="h-4 w-4" /></span>
+                <div><p className="font-semibold">本批次已审核入库 {active.approvedCount} 条</p><p className="mt-1 text-slate-500">资料已可用于创作，也可在“资料清单”中继续维护。</p></div>
+              </div>
+              {canEdit && active.approvedCount > 0 && onCreateArticle ? <button type="button" onClick={onCreateArticle} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-[#1677FF] px-4 text-xs font-semibold text-white hover:bg-[#0958D9]">用这些资料写文章<ArrowRight className="h-4 w-4" /></button> : null}
+            </div>
+          ) : null}
           {active.status === "failed" || active.status === "cancelled" ? <div className="flex items-start gap-3 px-4 py-5 text-xs text-rose-700"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /><div><div>{active.error || active.stage}</div>{canEdit ? <button type="button" onClick={() => { setActive(null); inputRef.current?.click() }} className="mt-2 inline-flex items-center gap-1 font-semibold text-[#0958D9]"><RotateCcw className="h-3.5 w-3.5" />重新选择文件</button> : null}</div></div> : null}
         </section>
       ) : null}
 
-      <section className="overflow-hidden rounded-lg border border-[#D8E7F7] bg-white">
-        <div className="flex items-center gap-2 border-b border-slate-100 px-4 py-3"><History className="h-4 w-4 text-[#1677FF]" /><h3 className="text-sm font-bold text-slate-900">导入记录</h3></div>
-        {imports.length === 0 ? <div className="px-4 py-8 text-center text-xs text-slate-400">还没有资料导入记录</div> : (
+      {imports.length > 0 && <details className="overflow-hidden rounded-lg border border-[#D8E7F7] bg-white">
+        <summary className="cursor-pointer px-4 py-3 text-sm font-semibold text-slate-800"><History className="mr-2 inline h-4 w-4 text-[#1677FF]" />导入记录 · {imports.length}</summary>
           <div className="divide-y divide-slate-100">
             {imports.slice(0, 12).map(item => (
-              <button key={item.id} type="button" onClick={() => { setActive(item); setFilter("all"); setVisibleCount(PAGE_SIZE); if (["queued", "extracting"].includes(item.status)) void refreshImport(item.id) }} className={`grid w-full gap-2 px-4 py-3 text-left transition hover:bg-blue-50/60 sm:grid-cols-[minmax(0,1fr)_100px_100px] sm:items-center ${active?.id === item.id ? "bg-blue-50/70" : ""}`}>
+              <button key={item.id} type="button" onClick={() => openImport(item)} className={`grid w-full gap-2 px-4 py-3 text-left transition hover:bg-blue-50/60 sm:grid-cols-[minmax(0,1fr)_100px_100px] sm:items-center ${active?.id === item.id ? "bg-blue-50/70" : ""}`}>
                 <span className="min-w-0"><span className="block truncate text-[11px] font-semibold text-slate-700">{item.files.map(file => file.name).join("、")}</span><span className="mt-0.5 block text-[10px] text-slate-400">{dateLabel(item.createdAt)} · {item.files.length} 个文件</span></span>
                 <span className="text-[10px] text-slate-500">{item.candidates.length} 条候选</span>
                 <span className="text-[10px] font-semibold text-[#0958D9]">{statusLabel(item.status)}</span>
               </button>
             ))}
           </div>
-        )}
-      </section>
+      </details>}
       <p className={`min-h-4 text-[11px] ${/失败|错误|超过|不存在/.test(notice) ? "text-rose-600" : "text-slate-500"}`} role="status">{notice}</p>
     </div>
   )
@@ -444,20 +473,25 @@ function CandidateEditor({
     <div className={`grid gap-3 px-4 py-4 sm:grid-cols-[24px_minmax(0,1fr)] ${candidate.selected ? "bg-[#FBFDFF]" : ""}`}>
       <input type="checkbox" checked={candidate.selected} disabled={!canEdit} onChange={event => onChange({ selected: event.target.checked })} className="mt-1 h-4 w-4 accent-[#1677FF]" aria-label={`选择${candidate.title}`} />
       <div className="min-w-0">
-        <div className="grid gap-2 sm:grid-cols-[150px_170px_minmax(0,1fr)]">
-          <select value={candidate.kind} disabled={!canEdit} onChange={event => onChange({ kind: event.target.value as GeoKnowledgeAssetKind })} className="kb-input">{KIND_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
-          <select value={candidate.evidenceLevel} disabled={!canEdit} onChange={event => onChange({ evidenceLevel: event.target.value as GeoEvidenceLevel })} className="kb-input">{EVIDENCE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
-          <input value={candidate.title} disabled={!canEdit} onChange={event => onChange({ title: event.target.value })} className="kb-input font-semibold" aria-label="候选资料标题" />
-        </div>
+        <input value={candidate.title} disabled={!canEdit} onChange={event => onChange({ title: event.target.value })} className="kb-input font-semibold" aria-label="候选资料标题" />
         <textarea value={candidate.content} disabled={!canEdit} onChange={event => onChange({ content: event.target.value })} className="kb-input mt-2 min-h-24 resize-y" aria-label="候选资料内容" />
         <div className="mt-2 flex flex-wrap items-center gap-2 text-[10px]">
-          {candidate.sourceFileName ? <span className="inline-flex items-center gap-1 text-slate-500"><FileText className="h-3 w-3" />{candidate.sourceFileName}{candidate.sourceLocator ? ` · ${candidate.sourceLocator}` : ""}</span> : null}
           {attention ? <span className="inline-flex items-center gap-1 rounded bg-amber-50 px-2 py-1 font-semibold text-amber-700"><AlertTriangle className="h-3 w-3" />需要人工确认</span> : null}
           {candidate.duplicateOf ? <span className="text-slate-500">与已有资料重复</span> : null}
           {candidate.conflictWith?.length ? <span className="text-amber-700">与 {candidate.conflictWith.length} 条旧资料冲突</span> : null}
           {candidate.issues?.map(issue => <span key={issue} className="text-rose-600">{issue}</span>)}
-          {fileId ? <a href={`/api/knowledge-base/imports/${encodeURIComponent(importId)}/files/${encodeURIComponent(fileId)}?${query}`} className="ml-auto inline-flex items-center gap-1 font-semibold text-[#0958D9] hover:text-[#1677FF]"><Download className="h-3 w-3" />下载原文件</a> : null}
         </div>
+        <details className="mt-3">
+          <summary className="cursor-pointer text-xs font-medium text-slate-600">来源与分类</summary>
+          <div className="mt-2 grid gap-2 sm:grid-cols-2">
+          <select value={candidate.kind} disabled={!canEdit} onChange={event => onChange({ kind: event.target.value as GeoKnowledgeAssetKind })} className="kb-input" aria-label="资料分类">{KIND_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
+          <select aria-label="证据等级" value={candidate.evidenceLevel} disabled={!canEdit} onChange={event => onChange({ evidenceLevel: event.target.value as GeoEvidenceLevel })} className="kb-input">{EVIDENCE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
+          {candidate.sourceFileName ? <span className="inline-flex items-center gap-1 text-slate-500"><FileText className="h-3 w-3" />{candidate.sourceFileName}{candidate.sourceLocator ? ` · ${candidate.sourceLocator}` : ""}</span> : null}
+          {fileId ? <a href={`/api/knowledge-base/imports/${encodeURIComponent(importId)}/files/${encodeURIComponent(fileId)}?${query}`} className="ml-auto inline-flex items-center gap-1 font-semibold text-[#0958D9] hover:text-[#1677FF]"><Download className="h-3 w-3" />下载原文件</a> : null}
+          </div>
+        </details>
       </div>
     </div>
   )

@@ -139,6 +139,29 @@ export async function checkAgentActionReadiness(
   action: AgentActionName,
   payload: Record<string, unknown>,
 ): Promise<AgentActionReadiness> {
+  if (action === "image-text.publish" || action === "publishing.production.import") {
+    const { localPublishingEnabled } = await import("@/lib/local-publishing/service")
+    return complete([available("publishing:local", "本机发布执行器", localPublishingEnabled(), "当前环境未启用本机独立分发")])
+  }
+  if (action === "image-text.run" || action === "image-text.retry" || action === "image-text.image.run") {
+    if (action === "image-text.retry" && payload._retryAlreadyComplete === true) return complete([])
+    const config = await getAiProviderRuntimeSetting("qwen")
+    const checks = [available("image-text:image", "图文配图模型", Boolean(config.apiKey || process.env.DASHSCOPE_API_KEY), "图文配图需要可用的百炼 API Key")]
+    if (action !== "image-text.image.run") checks.push(await articleReadiness({ modelProvider: "qwen", model: process.env.IMAGE_TEXT_MODEL || "qwen-flash" }))
+    return complete(checks)
+  }
+  if (action === "site.builder.generate" || action === "site.article.generate") {
+    const vendor = action === "site.builder.generate" && process.env.PREMIUM_SITE_PROVIDER?.trim() === "deepseek" ? "deepseek" : "qwen"
+    const model = process.env.PREMIUM_SITE_MODEL?.trim() || (vendor === "deepseek" ? "deepseek-flash" : "qwen3.7-flash-2026-07-15")
+    const config = await getAiProviderRuntimeSetting(vendor)
+    const pooled = await hasAiCredentialCandidate({ vendor, module: "article", model, requiredCapabilities: ["chat"] })
+    return complete([available("site:model", "官网生成模型", pooled || Boolean(config.apiKey), "官网生成模型未配置可用账号")])
+  }
+  if (action.startsWith("publishing.local.")) {
+    const { localPublishingEnabled } = await import("@/lib/local-publishing/service")
+    return complete([available("publishing:local", "本机发布执行器", localPublishingEnabled(), "当前环境未启用本机独立分发")])
+  }
+  if (action === "video.run") return complete([await articleReadiness(record(payload.settings))])
   if (action === "penetration.run") {
     const models = (Array.isArray(payload.models) ? payload.models : []) as ModelKey[]
     const readiness = await Promise.all(models.map(getPenetrationModelReadiness))

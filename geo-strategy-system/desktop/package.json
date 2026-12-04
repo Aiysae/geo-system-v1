@@ -1,6 +1,6 @@
 {
   "name": "shitu-geo-desktop",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "势途 GEO 全链路操作工具桌面客户端",
   "private": true,
   "main": "src/main.cjs",
@@ -54,6 +54,9 @@
       "package.json"
     ],
     "mac": {
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "用于名片语音问答和在您确认后录制会议。"
+      },
       "icon": "assets/icon.png",
       "category": "public.app-category.business",
       "hardenedRuntime": true,
@@ -83,11 +86,16 @@
     },
     "publish": [
       {
-        "provider": "github",
-        "owner": "Aiysae",
-        "repo": "geo-system-v1",
-        "releaseType": "release"
+        "provider": "generic",
+        "url": "https://shitugeo.top/api/desktop/feed/",
+        "channel": "consent"
       }
-    ]
+    ],
+    "forceCodeSigning": true,
+    "afterAllArtifactBuild": "tools/verify-release-artifacts.cjs",
+    "dmg": {
+      "sign": true,
+      "writeUpdateInfo": false
+    }
   }
 }

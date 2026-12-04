@@ -269,6 +269,8 @@ await kv.set(`geo:background-jobs:${cancelledJobId}`, {
   ownerUserId: cancelledDraft.ownerUserId,
   clientId: cancelledDraft.clientId,
   status: "cancelled",
+  reservation: { userId: cancelledDraft.ownerUserId, amount: 0, balanceAfterReserve: 0 },
+  creditCost: 0,
   payloadGzip: gzipSync(JSON.stringify(cancelledDraft.basePayload)).toString("base64"),
   partialArticle: draftMarkdown,
 })

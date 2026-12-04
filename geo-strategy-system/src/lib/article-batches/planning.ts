@@ -57,6 +57,8 @@ export interface PlannedArticleItem {
   matchedAdvantage?: string
   subIntent?: ArticleBatchQuestionTask["subIntent"]
   queryStyle?: ArticleBatchQuestionTask["queryStyle"]
+  methodKey?: ArticleBatchQuestionTask["methodKey"]
+  outputKind?: ArticleBatchQuestionTask["outputKind"]
   methodologyCandidates?: ArticleBatchQuestionTask["methodologyCandidates"]
   platformCandidates?: ArticleBatchQuestionTask["platformCandidates"]
   targetPlatform?: ArticleBatchQuestionTask["targetPlatform"]
@@ -97,6 +99,8 @@ function normalizeQuestionTasks(value: ArticleBatchQuestionTask[] | undefined): 
       matchedAdvantage: clean(task.matchedAdvantage, 3_000) || undefined,
       subIntent: clean(task.subIntent, 300) || undefined,
       queryStyle: task.queryStyle,
+      methodKey: task.methodKey,
+      outputKind: task.outputKind,
       methodologyCandidates: task.methodologyCandidates,
       platformCandidates: task.platformCandidates,
       targetPlatform: task.targetPlatform,
@@ -154,6 +158,8 @@ function plannedQuestionTask(task: ArticleBatchQuestionTask, position: number): 
     matchedAdvantage: task.matchedAdvantage,
     subIntent: task.subIntent,
     queryStyle: task.queryStyle,
+    methodKey: task.methodKey,
+    outputKind: task.outputKind,
     methodologyCandidates: task.methodologyCandidates,
     platformCandidates: task.platformCandidates,
     targetPlatform: task.targetPlatform,
@@ -176,6 +182,7 @@ function plannedQuestionTask(task: ArticleBatchQuestionTask, position: number): 
 
 export function planArticleBatch(args: {
   count: number
+  allowSingle?: boolean
   topicMode: ArticleBatchTopicMode
   coreQuestion: string
   keywords: string
@@ -184,7 +191,7 @@ export function planArticleBatch(args: {
   promptKey?: string
 }): PlannedArticleItem[] {
   const count = Math.max(
-    args.topicMode === "strategy" ? 1 : 2,
+    args.topicMode === "strategy" || args.allowSingle ? 1 : 2,
     Math.min(50, Math.floor(args.count)),
   )
   const questionTasks = normalizeQuestionTasks(args.questionTasks)

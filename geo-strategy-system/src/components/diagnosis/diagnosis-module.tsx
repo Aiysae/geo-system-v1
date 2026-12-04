@@ -7,7 +7,8 @@ import dynamic from "next/dynamic"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Globe2, Loader2, Radar, RefreshCw } from "lucide-react"
+import { Globe2, Loader2, RefreshCw } from "lucide-react"
+import { ModuleBadge } from "@/components/ui/module-icon"
 import GemScorePanel from "./gem-score-panel"
 import RadarFiveDim from "./radar-five-dim"
 import ModelTabs from "./model-tabs"
@@ -106,9 +107,7 @@ export default function DiagnosisModule({ client, onChangeClient }: Props) {
       <div className="geo-module-header">
         <div className="flex w-full flex-col gap-3 text-sm sm:flex-row sm:items-center sm:justify-between sm:text-base">
           <div className="flex items-center gap-3">
-            <span className="geo-module-icon">
-              <Radar className="h-5 w-5 text-white" />
-            </span>
+            <ModuleBadge module="diagnosis" />
             <div className="min-w-0">
               <div className="geo-module-title">
                 {isPerson ? "个人 IP 页面 GEO 诊断" : "网站 GEO 诊断"}
@@ -137,8 +136,8 @@ export default function DiagnosisModule({ client, onChangeClient }: Props) {
           </div>
         </div>
       </div>
-      <ResultGuide
-        title="网站诊断导读"
+      {(diag) && <ResultGuide
+        title="诊断结论"
         status={loading ? "诊断进行中" : diag ? "已有诊断结果" : "待诊断"}
         summary={diag?.audit?.aiSummary.executiveSummary || (diag ? "已有网站诊断结果。请结合下方维度表现，确认需要完善的页面内容与证据。" : "诊断会检查网站能否被读取、内容是否清晰，以及是否具备可引用的证据。")}
         facts={diag?.audit ? [
@@ -147,8 +146,8 @@ export default function DiagnosisModule({ client, onChangeClient }: Props) {
           { label: "结果可信度", value: diag.audit.confidenceLabel },
         ] : []}
         note={loading ? "新诊断完成前，下方已有报告仍为上一次结果。" : "网站诊断反映本次读取范围内的基础状况，得分不等于 AI 推荐率。"}
-        nextSteps={diag?.audit?.aiSummary.actions.length ? diag.audit.aiSummary.actions.slice(0, 3) : diag ? ["查看下方诊断维度，确认薄弱项与对应证据。", "由项目负责人安排页面修正，完成后使用相同网址复查。"] : ["确认下方官网或个人资料页网址。", "由项目负责人发起诊断，完成后优先处理未通过的检查项。"]}
-      />
+        nextSteps={diag?.audit?.aiSummary.actions.length ? diag.audit.aiSummary.actions.slice(0, 3) : diag ? ["查看下方诊断维度，确认薄弱项与对应证据。", "按建议修正页面，完成后使用相同网址复查。"] : ["确认下方官网或个人资料页网址。", "开始诊断，完成后优先处理未通过的检查项。"]}
+      />}
       <div className="p-4 sm:p-6">
         <div className="mb-4 rounded-lg border border-[#D8E9FA] bg-[#F7FBFF] p-3 sm:p-4">
           <Label className="mb-1.5 flex items-center gap-2 text-xs font-semibold text-slate-700">

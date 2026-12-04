@@ -241,3 +241,22 @@ assert.equal(validateGeneratedArticle({
 }).issues.some(issue => issue.code === "non_authoritative_citation"), false)
 console.log("article citation authority tests passed")
 
+const guideText = "# 采购方案如何选择\n\n采购方案应按需求、标准与可查依据选择。\n\n" +
+  ["问题与痛点", "筛选标准", "通用方案", "依据与核验", "避坑与限制"]
+    .map(heading => `## ${heading}\n\n${"采购方案需要核对需求、判断标准和记录来源，再确定处理方式与可查依据。".repeat(8)}`).join("\n\n")
+const guideTrace = {
+  version: "test", methodKey: "primaryEvidence" as const, articleFormat: "entityKnowledgeProfile" as const,
+  targetPlatform: "universal" as const, brandLayout: "singlePrimary" as const, titleStrategy: "directAnswer" as const,
+  knowledgeAssetIds: [], compiledAt: "2026-11-05T00:00:00.000Z",
+}
+const guideQuality = (methodVersion?: string) => validateGeneratedArticle({
+  article: guideText, promptKey: "credentialsAnalysis", coreQuestion: "采购方案如何选择", primarySubject: "",
+  methodologyTrace: { ...guideTrace, methodVersion },
+})
+assert.ok(guideQuality().issues.some(issue => issue.code === "article_format_structure_missing"), "historical format contract remains intact")
+assert.equal(guideQuality("laohu-article-methods-2026.11.05.1").issues.some(issue => issue.code === "article_format_structure_missing"), false, "a new method must not be repaired into old format chapters")
+assert.ok(validateGeneratedArticle({
+  article: guideText, promptKey: "credentialsAnalysis", coreQuestion: "采购方案如何选择", primarySubject: "",
+  methodologyTrace: { ...guideTrace, methodVersion: "test", articleFormat: "neutralComparisonReview" },
+}).issues.some(issue => issue.code === "missing_table"), "presentation requirements remain checked")
+

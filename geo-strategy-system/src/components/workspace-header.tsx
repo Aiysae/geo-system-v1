@@ -1,46 +1,43 @@
 "use client"
 
-import { useState } from "react"
-import Image from "next/image"
+import { useEffect, useState } from "react"
 import Link from "next/link"
 import {
-  Bot,
   CheckCircle2,
-  CircleHelp,
+  Bell,
+  X,
   Cloud,
   CloudOff,
-  FileDown,
-  GraduationCap,
-  History,
   LoaderCircle,
   Menu,
-  MoreHorizontal,
   RefreshCw,
-  Sparkles,
 } from "lucide-react"
+import { ModuleBadge, ModuleIcon, type ModuleKey } from "@/components/ui/module-icon"
 import { useCredits } from "@/components/credits/credits-provider"
-import { RechargeButton } from "@/components/credits/recharge-button"
 import { AccountMenu } from "@/components/auth/account-menu"
 import type { WorkspaceSyncState } from "@/hooks/use-workspace-sync"
 import type { WorkspaceAccountAccess } from "@/types"
+import { buildPremiumWorkspaceUrl, type BrandQuota } from "@/lib/premium/workspace-navigation"
 
 // The dark top bar shared by the GEO workspace and the publishing console.
 // Report and sync controls appear only when their handlers are passed.
 export function WorkspaceHeader({
   title,
-  subtitle,
-  helpHref,
+  module,
   onOpenSidebar,
-  onExportReport,
-  onOpenReportHistory,
   syncState,
   onRetrySync,
   access,
   adminNotifier,
   taskNotifier,
   userNotifier,
+  brandClientId,
+  brandQuota,
+  updatesOpen,
+  onUpdatesOpenChange,
 }: {
   title: string
+  module?: ModuleKey
   subtitle: string
   helpHref: string
   onOpenSidebar: () => void
@@ -52,196 +49,93 @@ export function WorkspaceHeader({
   adminNotifier?: React.ReactNode
   taskNotifier?: React.ReactNode
   userNotifier?: React.ReactNode
+  brandClientId?: string
+  /** Server-authorized quota, when the page has already loaded this brand. */
+  brandQuota?: BrandQuota | null
+  updatesOpen?: boolean
+  onUpdatesOpenChange?: (open: boolean) => void
 }) {
-  const [mobileActionsOpen, setMobileActionsOpen] = useState(false)
+  const [localUpdatesOpen, setLocalUpdatesOpen] = useState(false)
+  const notificationsOpen = updatesOpen ?? localUpdatesOpen
+  const setNotificationsOpen = onUpdatesOpenChange ?? setLocalUpdatesOpen
+  const [loadedBrandQuota, setLoadedBrandQuota] = useState<{ clientId: string; quota: BrandQuota | null; sourceQuota: BrandQuota | null | undefined } | null>(null)
+  const brandContext = access.mode === "standard" ? brandClientId : undefined
+  const currentQuota = loadedBrandQuota && loadedBrandQuota.clientId === brandContext && loadedBrandQuota.sourceQuota === brandQuota
+    ? loadedBrandQuota.quota : brandQuota
 
-  return (
-    <header className="sticky-header sticky top-0 z-30 border-b border-white/10 bg-[#001D66]/96 text-white shadow-[0_12px_30px_-24px_rgba(0,29,102,0.88)] backdrop-blur-md">
-      <div className="mx-auto flex h-14 max-w-[1500px] items-center gap-2 px-3 md:px-6">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          {/* 移动端汉堡按钮：触发左侧抽屉。md+ 隐藏 */}
-          <button
-            onClick={onOpenSidebar}
-            className="no-print -ml-1 shrink-0 rounded-lg p-2 transition hover:bg-white/10 md:hidden"
-            aria-label="打开功能导航"
-          >
-            <Menu className="h-5 w-5 text-white" />
-          </button>
-          <Link
-            href="/"
-            title="返回势途 GEO 品牌主页"
-            className="shrink-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
-          >
-            <Image
-              src="/brand/shitu-lockup.jpg"
-              alt="势途"
-              width={840}
-              height={960}
-              sizes="32px"
-              priority
-              className="h-8 w-auto rounded-md bg-white ring-1 ring-white/20"
-            />
-          </Link>
-          <div className="min-w-0">
-            <div className="truncate text-sm font-semibold text-white sm:text-base">
-              <span className="hidden sm:inline">势途 GEO · </span>
-              {title}
-            </div>
-            <div className="hidden truncate text-[10px] text-white/58 sm:block">
-              {subtitle}
-            </div>
-          </div>
-        </div>
+  useEffect(() => {
+    if (!brandContext) return
+    const controller = new AbortController()
+    const refresh = async () => {
+      try {
+        const response = await fetch(`/api/account/premium/${encodeURIComponent(brandContext)}`, {
+          cache: "no-store", signal: controller.signal,
+        })
+        if (!response.ok) return
+        const { subscription } = await response.json()
+        if (!controller.signal.aborted) setLoadedBrandQuota({
+          clientId: brandContext,
+          sourceQuota: brandQuota,
+          quota: subscription && (subscription.status === "active" || subscription.status === "expired")
+            ? { available: subscription.balances.credits.available, status: subscription.status }
+            : null,
+        })
+      } catch { /* Keep the last confirmed quota when its read fails. */ }
+    }
+    if (brandQuota === undefined) void refresh()
+    const onRefresh = () => void refresh()
+    const timer = window.setInterval(onRefresh, 30_000)
+    window.addEventListener("focus", onRefresh)
+    window.addEventListener("credits:refresh", onRefresh)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+      window.removeEventListener("focus", onRefresh)
+      window.removeEventListener("credits:refresh", onRefresh)
+    }
+  }, [brandContext, brandQuota])
 
-        <div className={`no-print hidden items-center gap-2 ${access.mode === "client" ? "" : "lg:flex"}`}>
-          <Link
-            href="/agent"
-            className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#69DFFF]/55 bg-[#00AEEA]/18 px-3 text-xs font-bold text-cyan-50 shadow-[0_10px_24px_-18px_rgba(0,200,255,0.9)] transition hover:bg-[#00AEEA]/28"
-            title="查看 Agent 接入方式"
-          >
-            <Bot className="h-3.5 w-3.5" />
-            Agent 接入
-          </Link>
-          <Link
-            href={helpHref}
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/20 bg-white/8 text-white transition hover:bg-white/14"
-            title="查看当前模块使用说明"
-            aria-label="查看当前模块使用说明"
-          >
-            <CircleHelp className="h-4 w-4" />
-          </Link>
-          <Link
-            href="/workspace/tutorial?manual=1"
-            className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/20 bg-white/8 px-3 text-xs font-semibold text-white transition hover:bg-white/14"
-            title="重新体验新手教程"
-          >
-            <GraduationCap className="h-3.5 w-3.5" />
-            新手教程
-          </Link>
-          {onOpenReportHistory ? (
-            <button
-              type="button"
-              onClick={onOpenReportHistory}
-              className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/20 bg-white/8 px-3 text-xs font-semibold text-white transition hover:bg-white/14"
-              title="查看历史成果"
-            >
-              <History className="h-3.5 w-3.5" />
-              历史成果
-            </button>
-          ) : null}
-          {onExportReport && (
-            <button
-              onClick={onExportReport}
-              className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#69DFFF]/65 bg-gradient-to-r from-[#1677FF] to-[#00AEEA] px-3 text-xs font-semibold text-white shadow-[0_10px_24px_-16px_rgba(0,200,255,0.8)] transition-[filter] hover:brightness-105"
-            >
-              <FileDown className="h-3.5 w-3.5" />
-              导出报告
-            </button>
-          )}
-        </div>
+  useEffect(() => {
+    if (!notificationsOpen) return
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setNotificationsOpen(false)
+    }
+    window.addEventListener("keydown", onEscape)
+    return () => window.removeEventListener("keydown", onEscape)
+  }, [notificationsOpen, setNotificationsOpen])
 
-        <div className="no-print flex shrink-0 items-center gap-1.5">
-          {syncState && onRetrySync ? (
-            <div className="hidden xl:block">
-              <WorkspaceSyncIndicator state={syncState} onRetry={onRetrySync} />
-            </div>
-          ) : null}
-          <CreditsPill />
-          <RechargeButton />
-          {userNotifier}
-          {adminNotifier}
-          {taskNotifier}
-          <div className={`relative ${access.mode === "client" ? "" : "lg:hidden"}`}>
-            <button
-              type="button"
-              onClick={() => setMobileActionsOpen(open => !open)}
-              className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/18 bg-white/8 text-white transition hover:bg-white/14"
-              aria-label="更多工作台操作"
-              aria-expanded={mobileActionsOpen}
-            >
-              <MoreHorizontal className="h-4 w-4" />
-            </button>
-            {mobileActionsOpen ? (
-              <>
-                <button
-                  type="button"
-                  className="fixed inset-0 z-40 cursor-default"
-                  aria-label="关闭更多操作"
-                  onClick={() => setMobileActionsOpen(false)}
-                />
-                <div className="absolute right-0 top-11 z-50 w-48 overflow-hidden rounded-lg border border-[#C8D7E8] bg-white p-1.5 text-[#38536E] shadow-xl">
-                  <Link
-                    href="/agent"
-                    onClick={() => setMobileActionsOpen(false)}
-                    className="flex h-10 w-full items-center gap-2 rounded-md bg-[#EAF4FF] px-3 text-left text-xs font-bold text-[#0958D9] hover:bg-[#DCEEFF]"
-                  >
-                    <Bot className="h-4 w-4 text-[#1677FF]" />
-                    Agent 接入
-                  </Link>
-                  <Link
-                    href={helpHref}
-                    onClick={() => setMobileActionsOpen(false)}
-                    className="flex h-10 w-full items-center gap-2 rounded-md px-3 text-left text-xs font-semibold hover:bg-[#EEF5FC]"
-                  >
-                    <CircleHelp className="h-4 w-4 text-[#1677FF]" />
-                    当前模块说明
-                  </Link>
-                  <Link
-                    href="/workspace/tutorial?manual=1"
-                    onClick={() => setMobileActionsOpen(false)}
-                    className="flex h-10 w-full items-center gap-2 rounded-md px-3 text-left text-xs font-semibold hover:bg-[#EEF5FC]"
-                  >
-                    <GraduationCap className="h-4 w-4 text-[#00AEEA]" />
-                    新手体验教程
-                  </Link>
-                  {onOpenReportHistory ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onOpenReportHistory()
-                        setMobileActionsOpen(false)
-                      }}
-                      className="flex h-10 w-full items-center gap-2 rounded-md px-3 text-left text-xs font-semibold hover:bg-[#EEF5FC]"
-                    >
-                      <History className="h-4 w-4 text-[#1677FF]" />
-                      历史成果
-                    </button>
-                  ) : null}
-                  {onExportReport ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onExportReport()
-                        setMobileActionsOpen(false)
-                      }}
-                      className="flex h-10 w-full items-center gap-2 rounded-md px-3 text-left text-xs font-semibold hover:bg-[#EEF5FC]"
-                    >
-                      <FileDown className="h-4 w-4 text-[#1677FF]" />
-                      导出专业报告
-                    </button>
-                  ) : null}
-                  {syncState?.phase === "error" && onRetrySync ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onRetrySync()
-                        setMobileActionsOpen(false)
-                      }}
-                      className="flex h-10 w-full items-center gap-2 rounded-md px-3 text-left text-xs font-semibold text-rose-600 hover:bg-rose-50"
-                    >
-                      <RefreshCw className="h-4 w-4" />
-                      重试云端同步
-                    </button>
-                  ) : null}
-                </div>
-              </>
-            ) : null}
-          </div>
-          <AccountMenu />
-        </div>
+  return <header className="geo-diamond-topbar sticky-header sticky top-0 z-30 border-b border-white/10 text-white">
+    <div className="mx-auto flex h-14 max-w-[1500px] items-center gap-2 px-3 md:px-6">
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <button type="button" onClick={onOpenSidebar} className="no-print -ml-1 shrink-0 rounded-lg p-2 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 md:hidden" aria-label="打开功能导航"><Menu className="h-5 w-5" /></button>
+        {module ? <span className="hidden sm:inline-flex"><ModuleBadge module={module} size="sm" tone="dark" /></span> : null}
+        <span className="geo-brand-title truncate text-sm font-semibold">{title}</span>
       </div>
-    </header>
-  )
+      <div className="no-print flex shrink-0 items-center gap-2">
+        {syncState && onRetrySync && syncState.phase === "saving" ? <WorkspaceSyncIndicator state={syncState} onRetry={onRetrySync} /> : null}
+        {brandContext && (currentQuota !== null || brandQuota !== undefined) ? <Link
+          href={buildPremiumWorkspaceUrl("quota", brandContext)}
+          title={currentQuota?.status === "active" ? "当前品牌可用积分，点击查看额度与使用记录" : currentQuota?.status === "expired" ? "品牌服务已到期，点击查看权益" : currentQuota === null ? "当前品牌尚未开通签约额度" : "查看当前品牌额度"}
+          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-white/10 px-2.5 text-xs font-medium text-white transition hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
+        ><ModuleIcon module="quota" className="hidden h-4 w-4 shrink-0 text-cyan-200 sm:block" /><span className="whitespace-nowrap"><span className="hidden sm:inline">品牌</span>{currentQuota?.status === "expired" ? "服务到期" : currentQuota ? "积分" : currentQuota === null ? "未开通" : "额度"}</span>{currentQuota?.status === "active" ? <span className="font-semibold tabular-nums">{currentQuota.available.toLocaleString("zh-CN")}</span> : null}</Link> : <Link href="/billing" aria-label="查看积分与账单" className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"><CreditsPill /></Link>}
+        {taskNotifier || userNotifier || adminNotifier ? <div className="relative">
+          <button type="button" onClick={() => setNotificationsOpen(!notificationsOpen)} aria-label="消息与任务" aria-expanded={notificationsOpen} aria-controls="workspace-updates-panel" className="flex h-9 w-9 items-center justify-center rounded-lg bg-white/10 hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"><Bell className="h-4 w-4" /></button>
+          {notificationsOpen ? <button type="button" className="fixed inset-0 z-40 cursor-default" aria-label="关闭消息与任务" onClick={() => setNotificationsOpen(false)} /> : null}
+          <div id="workspace-updates-panel" hidden={!notificationsOpen} className="geo-diamond-topbar absolute right-0 top-11 z-50 w-64 rounded-xl p-4 shadow-[0_16px_40px_-16px_rgba(0,20,60,.5)]">
+            <div className="mb-3 flex items-center justify-between"><h2 className="text-sm font-semibold">消息与任务</h2><button type="button" onClick={() => setNotificationsOpen(false)} aria-label="关闭消息与任务" className="rounded p-1 text-blue-100 hover:bg-white/10"><X className="h-4 w-4" /></button></div>
+            {taskNotifier ? <div className="flex min-h-12 items-center justify-between gap-3 border-t border-white/15 py-2"><span className="text-sm text-blue-100">任务进度与成果</span>{taskNotifier}</div> : null}
+            {userNotifier ? <div className="flex min-h-12 items-center justify-between gap-3 border-t border-white/15 py-2"><span className="text-sm text-blue-100">账户与服务消息</span>{userNotifier}</div> : null}
+            {adminNotifier ? <div className="flex min-h-12 items-center justify-between gap-3 border-t border-white/15 py-2"><span className="text-sm text-blue-100">运营待处理</span>{adminNotifier}</div> : null}
+          </div>
+        </div> : null}
+        <AccountMenu showHelp={false} />
+      </div>
+    </div>
+    {syncState?.phase === "error" && onRetrySync ? <div role="status" className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-200 bg-amber-50 px-4 py-2 text-xs leading-5 text-amber-950 md:px-6">
+      <span>云端同步未完成：{syncState.message}</span>
+      <button type="button" onClick={onRetrySync} className="inline-flex min-h-9 items-center gap-1.5 rounded-md px-2 font-semibold hover:bg-amber-100"><RefreshCw className="h-3.5 w-3.5" />重试同步</button>
+    </div> : null}
+  </header>
 }
 
 function WorkspaceSyncIndicator({
@@ -314,10 +208,10 @@ export function CreditsPill() {
         ? `本月专属额度 ${monthlyBalance}/${monthlyAllowance}，充值积分 ${permanentBalance ?? 0}`
         : "体验算力积分余额"}
     >
-      <Sparkles className="h-3.5 w-3.5 text-amber-300" />
-      <span className="hidden sm:inline text-white/60">积分</span>
+      <ModuleIcon module="quota" className="h-3.5 w-3.5 text-amber-300" />
+      <span className="hidden text-blue-100 sm:inline">{monthlyAllowance > 0 ? "专属积分" : "个人积分"}</span>
       <span className="font-mono font-bold text-white tabular-nums">
-        {unlimited ? "无限" : balance === null ? "…" : balance}
+        {unlimited ? "无限" : monthlyAllowance > 0 ? monthlyBalance : permanentBalance ?? balance ?? "…"}
       </span>
     </div>
   )

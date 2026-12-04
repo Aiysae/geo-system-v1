@@ -1,6 +1,6 @@
 import "server-only"
 
-import { sendSystemEmail } from "@/lib/auth-email"
+import { systemEmailBaseUrl as appUrl, sendSystemEmail } from "@/lib/auth-email"
 import {
   getAdminPaymentRequestRecord,
   mutateAdminPaymentRequestRecord,
@@ -8,15 +8,6 @@ import {
 import { kv } from "@/lib/kv"
 
 const KEY_LOCK = (id: string) => `admin_payment_requests:email-lock:${id}`
-
-function appUrl(): string {
-  return String(
-    process.env.APP_BASE_URL
-      || process.env.PUBLIC_APP_URL
-      || process.env.NEXT_PUBLIC_APP_URL
-      || "https://shitugeo.top",
-  ).trim().replace(/\/+$/, "")
-}
 
 function escapeHtml(value: unknown): string {
   return String(value ?? "")

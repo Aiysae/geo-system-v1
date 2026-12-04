@@ -1,4 +1,5 @@
 import type { AgentActionName, AgentModuleKey } from "@/types/agent"
+import { buildWorkspaceResultUrl } from "@/lib/workspace-navigation"
 
 export type AgentPlannerClient = {
   id: string
@@ -71,6 +72,64 @@ export type AgentRequestPlan = {
 }
 
 const WORKFLOWS: AgentWorkflowDefinition[] = [
+  workflow({
+    key: "audience_personas", title: "整理客群画像", description: "通过 shitu_get_client 读取 knowledgeBase 区段中的受众资料和已保存画像；用户在企业资料的客群画像页核对、保存或确认后，可在文章和图文中选用。",
+    module: "client", actions: [], supportingTools: ["shitu_list_clients", "shitu_get_client"],
+    requiredInputs: ["客户"], risk: "read_only", expectedExecution: "immediate",
+    examples: ["根据企业资料生成目标用户画像", "整理现有客群画像"],
+    rules: [{ pattern: /(?:生成|整理|确认|查看|编辑|管理|有哪些).{0,12}(?:受众|客群|用户|客户)画像|^(?:受众|客群|用户|客户)画像$/i, weight: 22 }],
+    negativeRules: [/(写|创作|制作|生成).{0,6}(文章|图文)/],
+  }),
+  workflow({
+    key: "geo_full_workflow", title: "跨模块 GEO 工作流", description: "预览资料、检测、策略、生产、发布与复测的权限和预算，再创建可暂停、恢复的持久工作流。",
+    module: "client", actions: ["workflow.preview", "workflow.create", "workflow.get", "workflow.pause", "workflow.resume", "workflow.cancel"], supportingTools: ["shitu_list_clients"],
+    requiredInputs: ["客户", "积分上限", "发布范围"], risk: "billable", expectedExecution: "background",
+    examples: ["从资料到检测策略生产发布复测全自动跑一遍", "创建客户的完整 GEO 工作流"],
+    rules: [{ pattern: /(全流程|完整.{0,8}工作流|跨模块|从资料.{0,20}复测|检测.{0,15}策略.{0,15}发布.{0,15}复测)/i, weight: 40 }],
+  }),
+  workflow({
+    key: "image_text_production", title: "图文创作", description: "生成图文作品，按真实任务查询、编辑、排版并转入发布素材。",
+    module: "article", actions: ["image-text.run", "image-text.get", "image-text.update", "image-text.render", "image-text.publish"], supportingTools: ["shitu_list_clients"],
+    requiredInputs: ["客户", "主题或来源文章"], risk: "billable", expectedExecution: "background",
+    examples: ["把这篇文章制作成图文", "生成单品牌图文作品"],
+    rules: [{ pattern: /(图文创作|图文作品|图文卡片|制作.{0,8}图文|生成.{0,8}图文)/i, weight: 30 }],
+    negativeRules: [/图文视频/i],
+  }),
+  workflow({
+    key: "premium_site", title: "官网建站与文章", description: "查看官网草稿、生成页面和官网文章，沿用原版本、权限与高级版计价。",
+    module: "client", actions: ["site.builder.get", "site.builder.prepare", "site.builder.generate", "site.builder.edit", "site.builder.publish", "site.article.generate", "site.get"], supportingTools: ["shitu_list_clients"],
+    requiredInputs: ["客户", "官网任务与当前版本"], risk: "billable", expectedExecution: "immediate",
+    examples: ["为这个品牌生成官网草稿", "查看官网生成记录"],
+    rules: [{ pattern: /(官网草稿|官网建站|生成官网|官网文章|官网生成记录)/i, weight: 32 }],
+  }),
+  workflow({
+    key: "premium_media", title: "媒体订单与回执", description: "查询栏目和订单，按新闻或商业媒体独立次数提交已确认稿件，等待运营真实回执。",
+    module: "article", actions: ["premium.balance.get", "media.catalog.list", "media.order.create", "media.order.get"], supportingTools: ["shitu_list_clients"],
+    requiredInputs: ["客户", "确认定稿", "媒体类型与栏目"], risk: "billable", expectedExecution: "immediate",
+    examples: ["查询新闻媒体订单回执", "提交商业媒体定稿"],
+    rules: [{ pattern: /(新闻媒体|商业媒体|媒体订单|媒体回执)/i, weight: 32 }],
+  }),
+  workflow({
+    key: "production_transfer", title: "生产成果转发布", description: "读取完成的生产文章并导入本机发布库，返回可用于发布批次的文章 ID。",
+    module: "article", actions: ["publishing.production.list", "publishing.production.import"], supportingTools: ["shitu_list_clients"],
+    requiredInputs: ["客户", "完成的作品或生产批次"], risk: "low", expectedExecution: "immediate",
+    examples: ["把生产完成的文章转入发布库"],
+    rules: [{ pattern: /(转入发布|转发布库|成稿.{0,8}导入|生产.{0,12}发布库)/i, weight: 30 }],
+  }),
+  workflow({
+    key: "video_production", title: "视频生产", description: "生成数字人口播或图文视频文案与配图，并读取、编辑和下载素材。",
+    module: "article", actions: ["video.run", "video.list", "video.get"], supportingTools: ["shitu_list_clients", "shitu_get_video_asset"],
+    requiredInputs: ["客户", "疑问句与匹配优势", "视频类型"], risk: "billable", expectedExecution: "background",
+    examples: ["给这个客户生成图文视频和配图", "生成数字人口播视频"],
+    rules: [{ pattern: /(图文视频|数字人口播|视频生产|视频配图)/i, weight: 28 }],
+  }),
+  workflow({
+    key: "local_publishing", title: "本机内容发布", description: "通过已启用的本机执行器管理发布账号、素材、批次和队列。",
+    module: "feedback", actions: ["publishing.local.read", "publishing.local.run"], supportingTools: ["shitu_list_clients"],
+    requiredInputs: ["客户", "发布平台与账号", "发布内容"], risk: "destructive", expectedExecution: "immediate",
+    examples: ["查看本机发布队列", "通过本机发布器分发文章"],
+    rules: [{ pattern: /(本机发布|本地发布|发布队列)/i, weight: 28 }],
+  }),
   workflow({
     key: "publishing_plan_delete",
     title: "删除发布规划草稿",
@@ -456,6 +515,10 @@ export function planAgentRequest(input: {
     required: primaryWorkflow.requiresClient,
   })
   const inferredParameters = inferParameters(request, clientResolution)
+  if (primaryWorkflow.key === "audience_personas" && clientResolution.status === "resolved") {
+    inferredParameters.sections = ["knowledgeBase"]
+    inferredParameters.workspaceUrl = buildWorkspaceResultUrl({ clientId: clientResolution.clientId, teamId: clientResolution.teamId, view: "audience-personas" })
+  }
   const missingInformation = primaryWorkflow.requiredInputs.filter(label => (
     label === "客户"
       ? clientResolution.status !== "resolved" && clientResolution.status !== "not_required"

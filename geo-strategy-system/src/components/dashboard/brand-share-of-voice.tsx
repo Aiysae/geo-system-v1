@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react"
 import { AudioLines, ChevronDown, ChevronUp, HelpCircle } from "lucide-react"
 import type { BrandVoiceItem } from "@/lib/dashboard-aggregations"
-import ModelAvatar from "@/components/model-avatar"
+import { ModelIdentity } from "@/components/model-identity"
 import type { AnalysisSubjectType } from "@/types"
 
 interface Props {
@@ -12,6 +12,7 @@ interface Props {
   defaultVisible?: number
   compact?: boolean
   subjectType?: AnalysisSubjectType
+  rateLabel?: string
 }
 
 export default function BrandShareOfVoice({
@@ -19,6 +20,7 @@ export default function BrandShareOfVoice({
   defaultVisible = 5,
   compact = false,
   subjectType = "brand",
+  rateLabel = "渗透率",
 }: Props) {
   const [expanded, setExpanded] = useState(false)
 
@@ -62,6 +64,7 @@ export default function BrandShareOfVoice({
             items={compactItems}
             maxMentions={maxMentions}
             subjectType={subjectType}
+            rateLabel={rateLabel}
           />
           {hasMore ? (
             <BrandTableToggle
@@ -80,7 +83,7 @@ export default function BrandShareOfVoice({
                 <div>排名</div>
                 <div>{subjectType === "person" ? "人物" : "品牌"}</div>
                 <div>声量强度</div>
-                <div className="text-right">渗透率</div>
+                <div className="text-right">{rateLabel}</div>
                 <div className="text-right">声量占比</div>
                 <div className="text-right">提及</div>
                 <div className="text-right">模型</div>
@@ -193,10 +196,12 @@ function CompactBrandVoiceTable({
   items,
   maxMentions,
   subjectType,
+  rateLabel,
 }: {
   items: BrandVoiceItem[]
   maxMentions: number
   subjectType: AnalysisSubjectType
+  rateLabel: string
 }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -204,7 +209,7 @@ function CompactBrandVoiceTable({
         <div>排名</div>
         <div>{subjectType === "person" ? "人物" : "品牌"}</div>
         <div>声量</div>
-        <div className="text-right">渗透率</div>
+        <div className="text-right">{rateLabel}</div>
         <div className="text-right">提及</div>
       </div>
       <div className="min-h-0 flex-1 divide-y divide-slate-100 overflow-y-auto">
@@ -222,13 +227,13 @@ function CompactBrandVoiceTable({
               <div className={`inline-flex h-6 w-7 items-center justify-center rounded-md text-[10px] font-bold tabular-nums ${rankTone.rank}`}>
                 {item.rank}
               </div>
-              <div className="flex min-w-0 items-center gap-1.5">
+              <div className="min-w-0">
                 <div className={`min-w-0 flex-1 truncate text-xs ${item.isTarget ? "font-semibold text-[#0958D9]" : "font-medium text-[#38536E]"}`}>
                   {item.brand}
                 </div>
-                <div className="flex shrink-0 items-center gap-0.5">
+                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-slate-500">
                   {item.models.slice(0, 3).map(model => (
-                    <ModelAvatar key={model} model={model} size="xs" className="ring-1 ring-white" />
+                    <ModelIdentity key={model} model={model} size="xs" />
                   ))}
                   {item.models.length > 3 ? <span className="ml-0.5 text-[9px] text-slate-500">+{item.models.length - 3}</span> : null}
                 </div>
@@ -279,13 +284,12 @@ function BrandRow({ item, maxMentions }: { item: BrandVoiceItem; maxMentions: nu
         >
           {item.brand}
         </div>
-        <div className="mt-1.5 flex items-center gap-1">
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500">
           {item.models.map(m => (
-            <ModelAvatar
+            <ModelIdentity
               key={m}
               model={m}
               size="xs"
-              className="ring-2 ring-white"
             />
           ))}
         </div>

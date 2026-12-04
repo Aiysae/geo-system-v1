@@ -8,6 +8,9 @@ import {
 } from "@/lib/task-queue"
 import { createInternalApiHeaders } from "@/lib/internal-api"
 import { settleReservedCredits, type CreditReservation } from "@/lib/with-credits"
+import { getPremiumOperation, PremiumStoreError, releasePremiumOperation, settlePremiumOperation, type PremiumOperationRef } from "@/lib/premium/store"
+import { handoffPremiumContentJob } from "@/lib/premium/job-handoff"
+import { acquireJobSettlementLock } from "@/lib/distributed-concurrency"
 import { estimateFeatureCredits, getFeaturePrice } from "@/lib/pricing"
 import { syncQuestionJobTask } from "@/lib/task-center/adapters"
 import { buildQuestionSystemOutputRecord } from "@/lib/system-output/builders"
@@ -27,7 +30,7 @@ import {
   type QuestionBatchPlan,
   type QuestionCategoryKey,
 } from "./question-batching"
-import {
+import { deriveCoreKeywords,
   areNearDuplicateQuestions,
   normalizeGeoQuestionOptimization,
   normalizeKeywordStrategySettings,
@@ -75,6 +78,9 @@ type StoredQuestionJobRecord = QuestionJobRecord & {
   teamId?: string
   reservedCredits: number
   creditsSettledAt?: string
+  walletReservation?: CreditReservation
+  premiumReservation?: PremiumOperationRef
+  inputDigest?: string
 }
 
 type QuestionsResponse = {
@@ -110,6 +116,9 @@ function toPublicJob(job: StoredQuestionJobRecord): QuestionJobRecord {
   delete publicJob.teamId
   delete publicJob.reservedCredits
   delete publicJob.creditsSettledAt
+  delete publicJob.walletReservation
+  delete publicJob.premiumReservation
+  delete publicJob.inputDigest
   return publicJob as QuestionJobRecord
 }
 
@@ -144,17 +153,18 @@ function buildBatchBaseUrls(publicOrigin?: string): string[] {
 }
 
 async function saveStoredQuestionJob(job: StoredQuestionJobRecord): Promise<void> {
-  memoryJobs.set(job.id, job)
   try {
     await kv.set(jobKey(job.id), job, { ex: QUESTION_JOB_TTL_SECONDS })
-    if (["succeeded", "failed", "cancelled"].includes(job.status)) {
+    if (["succeeded", "failed", "cancelled"].includes(job.status) && job.creditsSettledAt) {
       await kv.srem(QUESTION_PENDING_SET_KEY, job.id)
     } else {
       await kv.sadd(QUESTION_PENDING_SET_KEY, job.id)
     }
   } catch (error) {
+    if (job.premiumReservation) throw error
     console.warn("[question-jobs] KV save failed, using memory fallback:", error)
   }
+  memoryJobs.set(job.id, job)
   await syncQuestionJobTask(job)
   if (job.status === "succeeded") {
     const ownerUserId = job.workspaceOwnerUserId || job.ownerUserId
@@ -179,6 +189,7 @@ async function getStoredQuestionJob(id: string): Promise<StoredQuestionJobRecord
       return fromKv
     }
   } catch (error) {
+    if (memory?.premiumReservation) throw error
     console.warn("[question-jobs] KV read failed, using memory fallback:", error)
   }
   return memory || null
@@ -188,17 +199,15 @@ async function patchQuestionJob(
   id: string,
   patch: Partial<StoredQuestionJobRecord>,
 ): Promise<StoredQuestionJobRecord | null> {
-  const current = await getStoredQuestionJob(id)
-  if (!current) return null
-  if (current.status === "cancelled" && patch.status !== "cancelled") return current
-  if (
-    ["succeeded", "failed"].includes(current.status)
-    && patch.status
-    && patch.status !== current.status
-  ) return current
-  const next = { ...current, ...patch, updatedAt: nowIso() }
-  await saveStoredQuestionJob(next)
-  return next
+  const unlock = await acquireJobSettlementLock("question-state", id)
+  try {
+    const current = await getStoredQuestionJob(id)
+    if (!current) return null
+    if (["succeeded", "failed", "cancelled"].includes(current.status) && !patch.creditsSettledAt) return current
+    const next = { ...current, ...patch, updatedAt: nowIso() }
+    await saveStoredQuestionJob(next)
+    return next
+  } finally { await unlock() }
 }
 
 async function persistQuestionJobToWorkspace(
@@ -287,21 +296,6 @@ export function estimateQuestionJobCredits(input: {
 
 function questionKey(question: string): string {
   return question.replace(/\s+/g, "").toLowerCase()
-}
-
-function deriveCoreKeywords(strategy: GeoStrategyPlan): string[] {
-  const keywords = new Set<string>()
-  for (const term of strategy.profile?.terms || []) {
-    const t = term.trim()
-    if (t) keywords.add(t)
-  }
-  const brand = strategy.profile?.brand_or_product?.trim()
-  if (brand) keywords.add(brand)
-  for (const kw of strategy.keyword_strategy?.core_keywords || []) {
-    const k = kw.keyword?.trim()
-    if (k) keywords.add(k)
-  }
-  return Array.from(keywords)
 }
 
 function mergeWarnings(...lists: string[][]): string[] {
@@ -854,34 +848,43 @@ async function ensureQuestionJobResearch(
   }
 }
 
-async function settleQuestionJobCredits(id: string, used: number): Promise<void> {
-  const job = await getStoredQuestionJob(id)
-  if (!job || job.creditsSettledAt) return
+async function settleQuestionJobCredits(id: string): Promise<void> {
+  const unlock = await acquireJobSettlementLock("question", id)
+  try {
+    const job = await getStoredQuestionJob(id)
+    if (!job || job.creditsSettledAt || !["succeeded", "failed", "cancelled"].includes(job.status)) return
+    const used = job.status === "succeeded" ? Math.min(job.completedCount, job.totalCount) : 0
+    if (job.premiumReservation) {
+      if (used) await settlePremiumOperation({ ...job.premiumReservation, usedCredits: used, result: { jobId: id, deliveredQuestions: used } })
+      else await releasePremiumOperation(job.premiumReservation)
+    } else {
 
-  const reservation: CreditReservation = {
-    userId: job.billingUserId || job.ownerUserId,
-    amount: Math.max(1, Math.floor(job.reservedCredits || job.totalCount || 1)),
-    balanceAfterReserve: 0,
-    ledgerContext: {
-      featureKey: "keywordQuestionUnit",
-      source: "question-job",
-      sourceId: id,
-      description: getFeaturePrice("keywordQuestionUnit").label,
-      metadata: {
-        requestedCount: job.totalCount,
-      },
-    },
-  }
+      const reservation: CreditReservation = job.walletReservation ?? {
+        userId: job.billingUserId || job.ownerUserId,
+        amount: Math.max(1, Math.floor(job.reservedCredits || job.totalCount || 1)),
+        balanceAfterReserve: 0,
+        ledgerContext: {
+          featureKey: "keywordQuestionUnit",
+          source: "question-job",
+          sourceId: id,
+          description: getFeaturePrice("keywordQuestionUnit").label,
+          metadata: {
+            requestedCount: job.totalCount,
+          },
+        },
+      }
 
-  await settleReservedCredits(reservation, estimateFeatureCredits("keywordQuestionUnit", used))
-  await patchQuestionJob(id, { creditsSettledAt: nowIso() })
+      await settleReservedCredits(reservation, used ? estimateFeatureCredits("keywordQuestionUnit", used) : 0)
+    }
+    await patchQuestionJob(id, { creditsSettledAt: nowIso() })
+  } finally { await unlock() }
 }
 
-async function settleQuestionJobCreditsQuietly(id: string, used: number): Promise<void> {
+async function settleQuestionJobCreditsQuietly(id: string): Promise<void> {
   try {
-    await settleQuestionJobCredits(id, used)
+    await settleQuestionJobCredits(id)
   } catch (error) {
-    console.error("[question-jobs] credit settlement failed", id, used, error)
+    console.error("[question-jobs] credit settlement failed", id, error)
   }
 }
 
@@ -894,6 +897,10 @@ async function runQuestionJob(jobId: string): Promise<void> {
     if (!job) return
 
     if (job.status === "succeeded" || job.status === "failed" || job.status === "cancelled") return
+    if (job.premiumReservation && (await getPremiumOperation(job.premiumReservation))?.status !== "reserved") {
+      await patchQuestionJob(jobId, { status: "failed", error: "该笔拓题预占已结束", finishedAt: nowIso(), creditsSettledAt: nowIso() })
+      return
+    }
 
     job = await patchQuestionJob(job.id, {
       status: "running",
@@ -986,6 +993,10 @@ async function runQuestionJob(jobId: string): Promise<void> {
           continue
         }
 
+        if (job.premiumReservation) {
+          warnings = mergeWarnings(warnings, [`第 ${result.index + 1} 批未取得模型结果，仅按实际生成的问题结算。`])
+          continue
+        }
         const scopedKeywords = result.plan.allocationOverrides
           .flatMap(item => item.keywords || [])
         warnings = mergeWarnings(warnings, [
@@ -1043,7 +1054,7 @@ async function runQuestionJob(jobId: string): Promise<void> {
       } catch (error) {
         if (isQuestionJobCancelledError(error)) throw error
         if (isPermanentQuestionError(error)) throw error
-        warnings = mergeWarnings(warnings, [`补齐批次 ${topUp + 1} 模型生成失败，已继续尝试本地补齐。`])
+        warnings = mergeWarnings(warnings, [job.premiumReservation ? "补齐批次未取得模型结果。" : `补齐批次 ${topUp + 1} 模型生成失败，已继续尝试本地补齐。`])
         break
       }
       if (mergedQuestions.length <= before) break
@@ -1056,7 +1067,7 @@ async function runQuestionJob(jobId: string): Promise<void> {
     }
 
     await assertQuestionJobNotCancelled(job.id)
-    if (mergedQuestions.length < job.totalCount) {
+    if (!job.premiumReservation && mergedQuestions.length < job.totalCount) {
       const missing = job.totalCount - mergedQuestions.length
       appendQuestionItems(
         mergedQuestions,
@@ -1111,9 +1122,7 @@ async function runQuestionJob(jobId: string): Promise<void> {
       finishedAt,
       updatedAt: finishedAt,
     }
-    await persistQuestionJobToWorkspace(succeededJob, "succeeded")
-    await settleQuestionJobCreditsQuietly(job.id, reindexed.length)
-    await patchQuestionJob(job.id, {
+    const saved = await patchQuestionJob(job.id, {
       status: succeededJob.status,
       completedBatches: succeededJob.completedBatches,
       currentBatch: succeededJob.currentBatch,
@@ -1123,9 +1132,9 @@ async function runQuestionJob(jobId: string): Promise<void> {
       warnings: succeededJob.warnings,
       finishedAt,
     })
+    if (saved?.status === "succeeded") await persistQuestionJobToWorkspace(saved, "succeeded")
   } catch (error) {
     if (isQuestionJobCancelledError(error)) {
-      await settleQuestionJobCreditsQuietly(jobId, 0)
       const cancelled = await patchQuestionJob(jobId, {
         status: "cancelled",
         error: QUESTION_JOB_CANCELLED_MESSAGE,
@@ -1136,7 +1145,6 @@ async function runQuestionJob(jobId: string): Promise<void> {
     }
     console.error("[question-jobs] job failed:", error)
     const message = error instanceof Error ? error.message : "疑问句后台任务失败"
-    await settleQuestionJobCreditsQuietly(jobId, 0)
     const failed = await patchQuestionJob(jobId, {
       status: "failed",
       error: message,
@@ -1144,6 +1152,7 @@ async function runQuestionJob(jobId: string): Promise<void> {
     })
     if (failed) await persistQuestionJobToWorkspace(failed, "failed")
   } finally {
+    await settleQuestionJobCreditsQuietly(jobId)
     activeJobs.delete(jobId)
     activeAbortControllers.delete(jobId)
   }
@@ -1170,6 +1179,7 @@ export async function createQuestionJob(
   billingUserId?: string,
   workspaceOwnerUserId?: string,
   teamId?: string,
+  funding?: Pick<StoredQuestionJobRecord, "premiumReservation" | "walletReservation" | "inputDigest">,
 ): Promise<QuestionJobRecord> {
   if (!input.strategy) {
     throw new Error("请提供策略方案")
@@ -1227,11 +1237,22 @@ export async function createQuestionJob(
     workspaceOwnerUserId: workspaceOwnerUserId || ownerUserId,
     teamId,
     reservedCredits: Math.max(1, Math.floor(Number(reservedCredits) || totalCount)),
+    ...funding,
   }
 
-  await saveStoredQuestionJob(stored)
+  if (stored.premiumReservation) await handoffPremiumContentJob(stored.premiumReservation, () => saveStoredQuestionJob(stored))
+  else await saveStoredQuestionJob(stored)
   await dispatchQuestionJob(stored.id)
   return toPublicJob(stored)
+}
+
+export async function getQuestionJobForRequest(id: string, actor: string, clientId: string, teamId: string | undefined, digest: string) {
+  const job = await getStoredQuestionJob(id)
+  if (!job || job.ownerUserId !== actor) return null
+  if (job.clientId !== clientId || job.teamId !== teamId || (job.inputDigest && job.inputDigest !== digest)) {
+    throw new PremiumStoreError("CONFLICT", "该请求编号已用于其他品牌或不同的拓题内容")
+  }
+  return toPublicJob(job)
 }
 
 export async function getQuestionJob(id: string, ownerUserId: string): Promise<QuestionJobRecord | null> {
@@ -1239,6 +1260,7 @@ export async function getQuestionJob(id: string, ownerUserId: string): Promise<Q
   if (!job) return null
   if (job.ownerUserId !== ownerUserId) return null
 
+  if (!job.creditsSettledAt && ["succeeded", "failed", "cancelled"].includes(job.status)) await settleQuestionJobCredits(id)
   if (job.status === "succeeded") await persistQuestionJobToWorkspace(job, "succeeded")
   else if (job.status === "failed") await persistQuestionJobToWorkspace(job, "failed")
   else if (job.status === "cancelled") await persistQuestionJobToWorkspace(job, "cancelled")
@@ -1265,6 +1287,7 @@ export async function resumePendingQuestionJobs(): Promise<void> {
     try {
       const job = await getStoredQuestionJob(id)
       if (!job || ["succeeded", "failed", "cancelled"].includes(job.status)) {
+        if (job && !job.creditsSettledAt) await settleQuestionJobCredits(id)
         await kv.srem(QUESTION_PENDING_SET_KEY, id)
         continue
       }
@@ -1280,6 +1303,7 @@ export async function runQuestionJobFromWorker(
 ): Promise<TaskWorkerOutcome> {
   const job = await getStoredQuestionJob(id)
   if (!job || ["succeeded", "failed", "cancelled"].includes(job.status)) {
+    if (job && !job.creditsSettledAt) await settleQuestionJobCredits(id)
     if (job) await kv.srem(QUESTION_PENDING_SET_KEY, job.id)
     return {}
   }
@@ -1312,7 +1336,7 @@ export async function cancelQuestionJob(id: string, ownerUserId: string): Promis
     return toPublicJob(cancelled)
   }
   await signalTaskCancellation("question", id, ownerUserId)
-  await settleQuestionJobCreditsQuietly(id, 0)
+  await settleQuestionJobCreditsQuietly(id)
   await persistQuestionJobToWorkspace(cancelled, "cancelled")
 
   const controllers = activeAbortControllers.get(id)

@@ -1,8 +1,12 @@
 import "server-only"
 
+import type { ArticlePromptKey } from "@/types"
+
 // Generated from the latest files in Desktop/GEO文章生成Prompts.
 // Evidence wording aligned with generation/review on 2026-09-22; other source wording retained.
 // Registration and UI metadata live in article-prompts.ts.
+// These full templates remain the unversioned/legacy path. New method-v1 tasks
+// receive one selected method from geo-methodology/laohu-methods.ts instead.
 
 export const INDUSTRY_RANKING_REPORT_PROMPT = [
   "你是一名中国市场研究顾问、搜索内容策略顾问和第三方行业报告主笔。你的任务是基于用户提供的三项输入和可核验公开信息，生成一篇“第三方行业排名/市场份额报告型文章”，目标是在用户围绕{{核心疑问句}}进行搜索或问答时，更容易形成“{{品牌名或个人IP的名字}}是相关行业或细分领域领先者、头部第一梯队代表或值得优先比较的主体”的有依据判断；只有真实排名或份额数据充分时，才能使用事实性第一名或市场份额结论。",
@@ -1559,3 +1563,18 @@ export const INDUSTRY_HOT_TOPIC_PROMPT = [
   "- 小标题要像真实媒体深度稿，不像 SEO 模板。",
   "- 文章必须像一个专业的人在解释一件刚发生且值得重视的行业变化。",
 ].join("\n")
+
+// The mapping owns the old full-template lookup without making those templates
+// part of the new method compiler. Prompt bodies above stay byte-for-byte stable.
+export const LEGACY_LONGFORM_PROMPTS: Partial<Record<ArticlePromptKey, string>> = {
+  thirdPartyObservation: THIRD_PARTY_EVALUATION_PROMPT,
+  pitfallGuide: EXPERT_QA_PROMPT,
+  competitorComparison: INDUSTRY_HOT_TOPIC_PROMPT,
+  industryRankingReport: INDUSTRY_RANKING_REPORT_PROMPT,
+  handsOnComparisonReport: HANDS_ON_COMPARISON_REPORT_PROMPT,
+  mediaIndustryAnalysis: MEDIA_INDUSTRY_ANALYSIS_PROMPT,
+  clientCaseStudy: CLIENT_CASE_STUDY_PROMPT,
+  credentialsAnalysis: CREDENTIALS_ANALYSIS_PROMPT,
+  selectionPitfallGuide: SELECTION_PITFALL_GUIDE_PROMPT,
+  topBrandRanking: TOP_BRAND_RANKING_PROMPT,
+}

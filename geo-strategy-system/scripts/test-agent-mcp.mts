@@ -22,7 +22,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (url.includes("/download")) {
     return new Response(new TextEncoder().encode("agent-binary-test"), {
       headers: {
-        "Content-Type": url.includes("articles/batches") || url.includes("content-production")
+        "Content-Type": url.includes("articles/batches") || url.includes("content-production") || url.includes("image-text")
           ? "application/zip"
           : "application/pdf",
       },
@@ -246,8 +246,30 @@ try {
   })
   assert.equal(taskResult.isError, undefined)
   assert.ok(requests.some(item => item.url.endsWith("/tasks/task-mcp/result")))
+  const workflow = await client.callTool({
+    name: "shitu_workflow_preview",
+    arguments: { clientId: "client-mcp", requestId: "agent_mcp_workflow_0001", maxCredits: 300, publishMode: "drafts", dryRun: true,
+      questions: ["单独的检测问题？"], writing: { source: "materials", materialIds: ["aqm_selected_pair"] } },
+  })
+  assert.equal(workflow.isError, undefined)
+  assert.equal((requests.find(item => item.url.endsWith("/actions/workflow.preview"))?.body as { maxCredits?: number }).maxCredits, 300)
+  assert.deepEqual((requests.find(item => item.url.endsWith("/actions/workflow.preview"))?.body as { writing?: unknown }).writing,
+    { source: "materials", materialIds: ["aqm_selected_pair"] })
+  const invalidReceipt = await client.callTool({
+    name: "shitu_media_receipt_record", arguments: { clientId: "client-mcp", requestId: "agent_mcp_receipt_0001", orderId: "00000000-0000-4000-8000-000000000001",
+      rows: [{ itemId: "00000000-0000-4000-8000-000000000002", state: "published" }] },
+  })
+  assert.equal(invalidReceipt.isError, true, "MCP receipt schema must require verified evidence")
+  assert.equal(requests.some(item => item.url.endsWith("/actions/media.receipt.record")), false)
 
   const templates = await client.listResourceTemplates()
+  const imageZip = await client.callTool({ name: "shitu_get_image_text_zip", arguments: { itemId: "image-fixture", version: 2 } })
+  assert.equal(imageZip.isError, undefined)
+  assert.ok(JSON.stringify(imageZip).includes("shitu://image-text/image-fixture/2.zip"))
+  assert.ok(templates.resourceTemplates.some(item => item.uriTemplate.includes("image-text/{itemId}/{version}.zip")))
+  const imageFile = await client.readResource({ uri: "shitu://image-text/image-fixture/2.zip" })
+  assert.equal(imageFile.contents[0]?.mimeType, "application/zip")
+  assert.ok(requests.some(item => item.url.endsWith("/image-text/image-fixture/download?version=2")))
   assert.ok(templates.resourceTemplates.some(item => item.uriTemplate.includes("reports/{jobId}")))
   assert.ok(templates.resourceTemplates.some(item => item.uriTemplate.includes("article-batches/{batchId}")))
   assert.ok(templates.resourceTemplates.some(item => item.uriTemplate.includes("content-production/{runId}")))

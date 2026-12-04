@@ -152,7 +152,7 @@ export default async function ClientExecutionActionPage({
                 {statusLabel(detail.action)}
               </span>
             </div>
-            <h1 className="mt-3 break-words text-xl font-bold leading-8 text-[#0B2845] sm:text-2xl">
+            <h1 className="geo-display-title mt-3 break-words text-xl font-bold leading-8 text-[#0B2845] sm:text-2xl">
               {title}
             </h1>
             <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[#5D7690]">

@@ -26,6 +26,13 @@ import {
 import { createInternalApiHeaders } from "@/lib/internal-api"
 import { estimateFeatureCredits } from "@/lib/pricing"
 import { resolveBackgroundTask } from "@/lib/background-job-definitions"
+import { jobIdFromRequest, jobPayloadHash, releaseJobRequestClaim } from "@/lib/job-request-idempotency"
+import { contentJobActors, getContentPremiumSubscription, reservePremiumContentJobs, type ContentJobAccount } from "@/lib/premium/content-billing"
+import { handoffPremiumContentJob, startPremiumContentReconciliation } from "@/lib/premium/job-handoff"
+import {
+  getPremiumOperation, PremiumStoreError, releasePremiumOperation, settlePremiumOperation,
+  type PremiumOperationRef, type PremiumSubscription,
+} from "@/lib/premium/store"
 import {
   refundReservedCredits,
   reserveCreditsForUser,
@@ -34,7 +41,9 @@ import {
 } from "@/lib/with-credits"
 import { buildBackgroundSystemOutputRecord } from "@/lib/system-output/builders"
 import { saveSystemOutputRecord } from "@/lib/system-output/store"
-import { listWorkspaceClients, mutateWorkspaceClientLatest } from "@/lib/workspace-store"
+import { getWorkspaceClientSections, listWorkspaceClients, mutateWorkspaceClientLatest } from "@/lib/workspace-store"
+import { formatAudiencePersona, normalizeAudiencePersonas, requireConfirmedAudiencePersona, withoutAudiencePersonas } from "@/lib/audience-personas"
+import { buildKnowledgeContext, normalizeClientKnowledgeBase, selectKnowledgeAssets } from "@/lib/client-knowledge-base"
 import {
   applyBackgroundJobToClient,
   supportsBackgroundWorkspacePersistence,
@@ -51,6 +60,8 @@ export {
   type BackgroundJobEstimate,
 } from "@/lib/background-job-definitions"
 
+type JobReservation = CreditReservation | { premium: PremiumOperationRef }
+
 type StoredBackgroundJob = BackgroundJobRecord & {
   ownerUserId: string
   billingUserId?: string
@@ -59,7 +70,8 @@ type StoredBackgroundJob = BackgroundJobRecord & {
   teamId?: string
   payloadGzip: string
   endpoint: string
-  reservation: CreditReservation
+  reservation: JobReservation
+  inputDigest?: string
   creditCost: number
   creditsSettledAt?: string
   articleWaitStartedAt?: string
@@ -183,6 +195,7 @@ function toPublicJob(job: StoredBackgroundJob): BackgroundJobRecord {
   delete publicJob.payloadGzip
   delete publicJob.endpoint
   delete publicJob.reservation
+  delete publicJob.inputDigest
   delete publicJob.creditCost
   delete publicJob.articleWaitStartedAt
   delete publicJob.articleWaitReason
@@ -197,7 +210,7 @@ async function saveJob(job: StoredBackgroundJob): Promise<void> {
   await kv.set(jobKey(job.id), job, { ex: JOB_TTL_SECONDS })
   await syncBackgroundJobTask(job)
   try {
-    if (["succeeded", "failed", "cancelled"].includes(job.status)) {
+    if (["succeeded", "failed", "cancelled"].includes(job.status) && !premiumSettlementPending(job)) {
       await kv.srem(PENDING_SET_KEY, job.id)
     } else {
       await kv.sadd(PENDING_SET_KEY, job.id)
@@ -205,6 +218,10 @@ async function saveJob(job: StoredBackgroundJob): Promise<void> {
   } catch (error) {
     console.warn("[background-jobs] pending queue sync failed", job.id, safeError(error))
   }
+}
+
+function premiumSettlementPending(job: StoredBackgroundJob): boolean {
+  return "premium" in job.reservation && !job.creditsSettledAt && ["succeeded", "failed", "cancelled"].includes(job.status)
 }
 
 async function getStoredJob(id: string): Promise<StoredBackgroundJob | null> {
@@ -360,7 +377,14 @@ async function settleJobCredits(jobId: string, successful: boolean): Promise<voi
     const job = await getStoredJob(jobId)
     if (!job || job.creditsSettledAt) return
     const shouldCharge = successful && job.status !== "cancelled"
-    if (shouldCharge) {
+    if ("premium" in job.reservation) {
+      const ref = job.reservation.premium
+      if (shouldCharge) {
+        await settlePremiumOperation({ ...ref, result: { jobId, kind: job.kind } })
+      } else {
+        await releasePremiumOperation(ref)
+      }
+    } else if (shouldCharge) {
       await settleReservedCredits(job.reservation, job.creditCost)
     } else {
       await refundReservedCredits(job.reservation)
@@ -453,6 +477,16 @@ async function executeDirectBackgroundRequest(
 
   try {
     if (job.kind === "articleGeneration") {
+      const input = record(payload)
+      if (input.promptKey === "rewrite" && typeof input.assistantRevisionSource === "string") {
+        await onProgress(20, "正在精简原稿")
+        const { executeAssistantShortening } = await import("@/lib/workspace-assistant/operations")
+        return await executeAssistantShortening({
+          userId: job.ownerUserId, clientId: job.clientId, teamId: job.teamId,
+          ownerId: job.workspaceOwnerUserId || job.ownerUserId, billingUserId: job.billingUserId || job.ownerUserId,
+          payload: input, signal: controller.signal,
+        })
+      }
       await onProgress(15, "正在生成文章")
       const { POST } = await import("@/app/api/article-generation/route")
       // Keep the same validation, runtime user and credit bypass without replaying a paid pipeline over HTTP.
@@ -526,7 +560,20 @@ async function executeDirectBackgroundRequest(
 }
 
 async function executeInternalRequest(job: StoredBackgroundJob): Promise<unknown> {
-  const payload = decodePayload(job.payloadGzip)
+  const decodedPayload = decodePayload(job.payloadGzip)
+  const payload = job.kind === "imageTextGeneration" || job.kind === "imageTextImage"
+    ? {
+        ...record(decodedPayload),
+        imageTextJob: {
+          id: job.id,
+          clientId: job.clientId,
+          requestId: job.requestId,
+          ownerUserId: job.ownerUserId,
+          workspaceOwnerUserId: job.workspaceOwnerUserId || job.ownerUserId,
+          teamId: job.teamId,
+        },
+      }
+    : decodedPayload
   let lastError: unknown
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
@@ -603,6 +650,14 @@ async function runJob(jobId: string, kind: BackgroundJobKind): Promise<void> {
 
     let job = await getStoredJob(jobId)
     if (!job || ["succeeded", "failed", "cancelled"].includes(job.status)) return
+    if ("premium" in job.reservation && job.result === undefined) {
+      const receipt = await getPremiumOperation(job.reservation.premium)
+      if (receipt?.status !== "reserved") {
+        await patchJob(jobId, { status: "failed", stage: "任务没有待结算的预占", finishedAt: nowIso(),
+          creditsRefunded: receipt?.status === "released", creditsSettledAt: nowIso() })
+        return
+      }
+    }
     if (job.result === undefined && job.articleRetryAt && Date.parse(job.articleRetryAt) > Date.now()) return
     if (
       job.result === undefined
@@ -623,7 +678,7 @@ async function runJob(jobId: string, kind: BackgroundJobKind): Promise<void> {
     }) || job
 
     // A recovered article may have finished generation but not output persistence or settlement.
-    const result = job.kind === "articleGeneration" && job.result !== undefined
+    const result = (job.kind === "articleGeneration" || "premium" in job.reservation) && job.result !== undefined
       ? job.result
       : await executeBackgroundRequest(job)
     const current = await getStoredJob(jobId)
@@ -652,6 +707,14 @@ async function runJob(jobId: string, kind: BackgroundJobKind): Promise<void> {
   } catch (error) {
     const current = await getStoredJob(jobId)
     const cancelled = current?.status === "cancelled" || /用户已停止任务/.test(safeError(error))
+    if (!cancelled && current?.result !== undefined && "premium" in current.reservation) {
+      // The deliverable survived. Reconcile the same receipt after a database
+      // interruption, instead of releasing a successful job or invoking AI again.
+      console.error("[background-jobs] retrying premium settlement", jobId, safeError(error))
+      await patchJob(jobId, { status: "queued", stage: "结果已保存，等待积分结算",
+        articleRetryAt: new Date(Date.now() + 10_000).toISOString() })
+      return
+    }
     if (cancelled) {
       const cancelledAt = current?.finishedAt || nowIso()
       if (current) {
@@ -785,6 +848,95 @@ function removePendingJob(jobId: string, kind: BackgroundJobKind): void {
   }
 }
 
+type JobAccount = ContentJobAccount & { kind: BackgroundJobKind }
+type JobCharge = {
+  id: string
+  requestId: string
+  definition: ReturnType<typeof resolveBackgroundTask>
+  creditCost: number
+  inputDigest?: string
+}
+
+function subscriptionForJob(args: JobAccount) {
+  return Object.hasOwn(contentJobActors, args.kind) ? getContentPremiumSubscription(args) : null
+}
+
+function newJobId(args: JobAccount, requestId: string, premium: PremiumSubscription | null) {
+  return premium
+    ? jobIdFromRequest("bgjob", premium.scope.ownerUserId, JSON.stringify([args.kind, args.clientId, requestId]))
+    : `bgjob_${randomUUID().replace(/-/g, "")}`
+}
+
+function jobInputDigest(args: JobAccount, payload: unknown, premium: boolean) {
+  return jobPayloadHash(premium && args.teamId && args.kind === "knowledgeImport"
+    ? { actorUserId: args.ownerUserId, teamId: args.teamId, payload }
+    : payload)
+}
+
+function reusedJob(job: StoredBackgroundJob, args: JobAccount & { payload: unknown }): CreateBackgroundJobResult {
+  if (job.clientId !== args.clientId || job.teamId !== args.teamId ||
+    (job.workspaceOwnerUserId || job.ownerUserId) !== (args.workspaceOwnerUserId || args.ownerUserId) ||
+    (job.inputDigest && job.inputDigest !== jobInputDigest(args, args.payload, "premium" in job.reservation))) {
+    return { ok: false, response: Response.json({ error: "该请求编号已用于其他品牌或任务内容" }, { status: 409 }) }
+  }
+  return { ok: true, job: toPublicJob(job), reused: true }
+}
+
+async function reserveJobCharges(
+  args: JobAccount, items: JobCharge[], premium: PremiumSubscription | null, batchId?: string,
+): Promise<
+  | { ok: true; reservations: JobReservation[]; rollback: (jobs: StoredBackgroundJob[]) => Promise<void> }
+  | { ok: false; response: Response }
+> {
+  if (premium) {
+    try {
+      const refs = await reservePremiumContentJobs(premium, items.map(item => ({
+        kind: args.kind, requestId: item.requestId, featureKey: item.definition.featureKey, inputDigest: item.inputDigest!,
+      })))
+      return {
+        ok: true, reservations: refs.map(ref => ({ premium: ref })),
+        rollback: async jobs => {
+          for (const [index, job] of jobs.entries()) {
+            // A sibling may already have been dispatched. Cancel via its real
+            // state so a completed result settles and a queued job cannot run.
+            if (!await cancelBackgroundJob(job.id, job.ownerUserId)) await releasePremiumOperation(refs[index])
+          }
+        },
+      }
+    } catch (error) {
+      if (!(error instanceof PremiumStoreError)) throw error
+      return { ok: false, response: Response.json({ error: error.message, code: error.code }, { status: error.status }) }
+    }
+  }
+  const first = items[0]
+  const billingUserId = args.billingUserId || args.ownerUserId
+  const source = batchId ? "api:article-generation-batches" : "api:background-jobs"
+  const metadata = {
+    kind: args.kind, clientId: args.clientId, actorUserId: args.ownerUserId, billingUserId,
+    workspaceOwnerUserId: args.workspaceOwnerUserId || args.ownerUserId, teamId: args.teamId,
+  }
+  const guard = await reserveCreditsForUser(billingUserId, items.reduce((sum, item) => sum + item.creditCost, 0), {
+    source, sourceId: batchId || first.id, featureKey: first.definition.featureKey,
+    description: batchId ? `${first.definition.label} × ${items.length}` : first.definition.label,
+    metadata: batchId ? { ...metadata, batchId, units: items.length }
+      : { ...metadata, requestId: first.requestId, units: first.definition.units },
+  })
+  if (!guard.ok) return guard
+  const original = guard.reservation
+  let monthlyLeft = original.monthlyReserved || 0
+  const reservations = batchId ? items.map((item, index) => {
+    const amount = original.amount > 0 ? item.creditCost : 0
+    const monthlyReserved = Math.min(amount, monthlyLeft)
+    monthlyLeft -= monthlyReserved
+    return {
+      ...original, amount, monthlyReserved, permanentReserved: amount - monthlyReserved,
+      ledgerContext: { source, sourceId: item.id, featureKey: item.definition.featureKey,
+        description: item.definition.label, metadata: { ...metadata, batchId, position: index + 1, requestId: item.requestId } },
+    }
+  }) : [original]
+  return { ok: true, reservations, rollback: () => refundReservedCredits(original) }
+}
+
 export async function createBackgroundJob(args: {
   kind: BackgroundJobKind
   clientId: string
@@ -803,6 +955,9 @@ export async function createBackgroundJob(args: {
     }
   }
 
+  if (Object.hasOwn(contentJobActors, args.kind) && record(args.payload).clientId && record(args.payload).clientId !== args.clientId) {
+    return { ok: false, response: Response.json({ error: "提交资料品牌与任务品牌不符" }, { status: 409 }) }
+  }
   const definition = resolveBackgroundTask(args.kind, args.payload)
   const key = requestKey(args.ownerUserId, args.kind, args.requestId)
   const existingPointer = await kv.get<string>(key)
@@ -811,15 +966,53 @@ export async function createBackgroundJob(args: {
       ? await waitForClaimedJob(args.ownerUserId, args.kind, args.requestId)
       : await getStoredJob(existingPointer)
     if (existing?.ownerUserId === args.ownerUserId) {
-      return { ok: true, job: toPublicJob(existing), reused: true }
+      return reusedJob(existing, args)
     }
   }
 
+  const premium = await subscriptionForJob(args)
   let payload = args.payload
+  if (args.kind === "keywordTitles") {
+    const topic = record(payload).topic
+    if (typeof topic !== "string" || !topic.trim() || topic.length > 160) {
+      return { ok: false, response: Response.json({ error: "请填写 1–160 字的标题主题" }, { status: 400 }) }
+    }
+    // A delegated keyword-only seat has no authority to read the owner's private library.
+    const ownLibrary = !args.teamId && (!args.workspaceOwnerUserId || args.workspaceOwnerUserId === args.ownerUserId)
+    const snapshot = await getWorkspaceClientSections(args.workspaceOwnerUserId || args.ownerUserId, args.clientId, ownLibrary ? ["knowledgeBase"] : [])
+    if (!snapshot) return { ok: false, response: Response.json({ error: "品牌不存在" }, { status: 404 }) }
+    const core = snapshot.sections.core || {}
+    const brandName = String(core.ourBrand || core.name || "")
+    const knowledge = normalizeClientKnowledgeBase(snapshot.sections.knowledgeBase?.knowledgeBase, {
+      subjectType: core.subjectType === "person" ? "person" : "brand", subjectName: brandName,
+    })
+    const assets = selectKnowledgeAssets({ knowledgeBase: knowledge, query: topic, limit: 4 })
+    payload = { topic: topic.trim(), brandName, knowledgeContext: buildKnowledgeContext(assets, knowledge, { maxContextChars: 3000, maxAssetChars: 700 }) }
+  }
   if (args.kind === "articleGeneration") {
     try {
-      const selection = await prepareArticleModelSelection(record(payload).modelProvider, record(payload).model)
-      payload = { ...record(payload), ...selection }
+      const input = record(payload)
+      let knowledgeBase = input.knowledgeBase
+      let audience = input.audience
+      if (premium || input.audiencePersonaId) {
+        const ownerId = premium?.scope.ownerUserId || args.workspaceOwnerUserId || args.ownerUserId
+        const snapshot = await getWorkspaceClientSections(ownerId, args.clientId, ["knowledgeBase"])
+        if (!snapshot) return { ok: false, response: Response.json({ error: "品牌已删除" }, { status: 404 }) }
+        const core = snapshot.sections.core || {}
+        knowledgeBase = snapshot.sections.knowledgeBase?.knowledgeBase
+        if (input.audiencePersonaId) {
+          const personas = normalizeAudiencePersonas(record(knowledgeBase).audiencePersonas)
+          const persona = requireConfirmedAudiencePersona(personas, input.audiencePersonaId)
+          if (persona) {
+            audience = formatAudiencePersona(persona)
+            knowledgeBase = { ...record(knowledgeBase), audiences: [persona.name] }
+          }
+        }
+        payload = { ...input, clientId: args.clientId, clientName: core.name, brandName: core.ourBrand || core.name }
+      }
+      const selection = await prepareArticleModelSelection(input.modelProvider, input.model)
+      payload = { ...record(payload), ...selection, audience,
+        knowledgeBase: knowledgeBase ? withoutAudiencePersonas(record(knowledgeBase)) : undefined }
     } catch (error) {
       return { ok: false, response: Response.json({ error: safeError(error) }, { status: 400 }) }
     }
@@ -831,7 +1024,7 @@ export async function createBackgroundJob(args: {
   if (!claimed) {
     const existing = await waitForClaimedJob(args.ownerUserId, args.kind, args.requestId)
     if (existing) {
-      return { ok: true, job: toPublicJob(existing), reused: true }
+      return reusedJob(existing, args)
     }
     return {
       ok: false,
@@ -839,27 +1032,14 @@ export async function createBackgroundJob(args: {
     }
   }
 
-  const id = `bgjob_${randomUUID().replace(/-/g, "")}`
+  const id = newJobId(args, args.requestId, premium)
   const creditCost = estimateFeatureCredits(definition.featureKey, definition.units)
   const billingUserId = args.billingUserId || args.ownerUserId
-  const creditGuard = await reserveCreditsForUser(billingUserId, creditCost, {
-    featureKey: definition.featureKey,
-    source: "api:background-jobs",
-    sourceId: id,
-    description: definition.label,
-    metadata: {
-      kind: args.kind,
-      clientId: args.clientId,
-      requestId: args.requestId,
-      units: definition.units,
-      actorUserId: args.ownerUserId,
-      billingUserId,
-      workspaceOwnerUserId: args.workspaceOwnerUserId || args.ownerUserId,
-      teamId: args.teamId,
-    },
-  })
+  const inputDigest = Object.hasOwn(contentJobActors, args.kind) ? jobInputDigest(args, args.payload, Boolean(premium)) : undefined
+  const creditGuard = await reserveJobCharges(args, [{ id, requestId: args.requestId, definition, creditCost, inputDigest }], premium)
+    .catch(async error => { await releaseJobRequestClaim({ key, token: claim }); throw error })
   if (!creditGuard.ok) {
-    await kv.del(key)
+    await releaseJobRequestClaim({ key, token: claim })
     return creditGuard
   }
 
@@ -881,18 +1061,23 @@ export async function createBackgroundJob(args: {
     teamId: args.teamId,
     payloadGzip,
     endpoint: definition.endpoint,
-    reservation: creditGuard.reservation,
+    reservation: creditGuard.reservations[0],
+    inputDigest,
     creditCost,
   }
 
   try {
-    await saveJob(job)
-    await kv.set(key, id, { ex: JOB_TTL_SECONDS })
+    if ("premium" in job.reservation) {
+      await handoffPremiumContentJob(job.reservation.premium, () => saveJob(job))
+    } else {
+      await saveJob(job)
+      await kv.set(key, id, { ex: JOB_TTL_SECONDS })
+    }
     await dispatchBackgroundJob(id, args.kind)
     return { ok: true, job: toPublicJob(job), reused: false }
   } catch (error) {
-    await kv.del(key)
-    await refundReservedCredits(creditGuard.reservation)
+    await creditGuard.rollback([job])
+    await releaseJobRequestClaim({ key, token: claim })
     throw error
   }
 }
@@ -908,13 +1093,15 @@ export async function createBackgroundJobsBatch(args: {
   batchId: string
   items: Array<{ requestId: string; payload: unknown }>
 }): Promise<CreateBackgroundJobsBatchResult> {
-  if (args.items.length < 2 || args.items.length > 50) {
+  const minimum = args.kind === "articleGeneration" ? 1 : 2
+  if (args.items.length < minimum || args.items.length > 50) {
     return {
       ok: false,
-      response: Response.json({ error: "批量生成数量必须在 2 到 50 篇之间" }, { status: 400 }),
+      response: Response.json({ error: `批量生成数量必须在 ${minimum} 到 50 篇之间` }, { status: 400 }),
     }
   }
 
+  const premium = await subscriptionForJob(args)
   const prepared = args.items.map(item => {
     if (!/^[A-Za-z0-9_-]{16,160}$/.test(item.requestId)) {
       throw new Error("批次任务请求编号无效，请刷新后重试")
@@ -922,6 +1109,8 @@ export async function createBackgroundJobsBatch(args: {
     const definition = resolveBackgroundTask(args.kind, item.payload)
     return {
       ...item,
+      id: newJobId(args, item.requestId, premium),
+      inputDigest: premium ? jobInputDigest(args, item.payload, true) : undefined,
       definition,
       payloadGzip: encodePayload(item.payload),
       creditCost: estimateFeatureCredits(definition.featureKey, definition.units),
@@ -956,32 +1145,33 @@ export async function createBackgroundJobsBatch(args: {
     }
   }
 
-  const totalCost = prepared.reduce((sum, item) => sum + item.creditCost, 0)
-  const firstDefinition = prepared[0].definition
   const billingUserId = args.billingUserId || args.ownerUserId
-  const creditGuard = await reserveCreditsForUser(billingUserId, totalCost, {
-    featureKey: firstDefinition.featureKey,
-    source: "api:article-generation-batches",
-    sourceId: args.batchId,
-    description: `${firstDefinition.label} × ${prepared.length}`,
-    metadata: {
-      kind: args.kind,
-      clientId: args.clientId,
-      batchId: args.batchId,
-      units: prepared.length,
-      actorUserId: args.ownerUserId,
-      billingUserId,
-      workspaceOwnerUserId: args.workspaceOwnerUserId || args.ownerUserId,
-      teamId: args.teamId,
-    },
+  const claim = `pending:${randomUUID()}`
+  const claims: string[] = []
+  const clearClaims = () => Promise.all(claims.map(key => releaseJobRequestClaim({ key, token: claim })))
+  if (premium) {
+    for (const item of prepared) {
+      const key = requestKey(args.ownerUserId, args.kind, item.requestId)
+      if (!await kv.set(key, claim, { nx: true, ex: IDEMPOTENCY_CLAIM_SECONDS })) {
+        await clearClaims()
+        return { ok: false, response: Response.json({ error: "该批次任务已经创建，请刷新任务列表" }, { status: 409 }) }
+      }
+      claims.push(key)
+    }
+  }
+  const creditGuard = await reserveJobCharges(args, prepared, premium, args.batchId).catch(async error => {
+    await clearClaims()
+    throw error
   })
-  if (!creditGuard.ok) return creditGuard
+  if (!creditGuard.ok) {
+    await clearClaims()
+    return creditGuard
+  }
 
   const now = nowIso()
   const storedJobs: StoredBackgroundJob[] = prepared.map((item, index) => {
-    const id = `bgjob_${randomUUID().replace(/-/g, "")}`
     return {
-      id,
+      id: item.id,
       kind: args.kind,
       clientId: args.clientId,
       requestId: item.requestId,
@@ -997,26 +1187,8 @@ export async function createBackgroundJobsBatch(args: {
       teamId: args.teamId,
       payloadGzip: item.payloadGzip,
       endpoint: item.definition.endpoint,
-      reservation: {
-        userId: creditGuard.reservation.userId,
-        amount: creditGuard.reservation.amount > 0 ? item.creditCost : 0,
-        balanceAfterReserve: creditGuard.reservation.balanceAfterReserve,
-        ledgerContext: {
-          featureKey: item.definition.featureKey,
-          source: "api:article-generation-batches",
-          sourceId: id,
-          description: item.definition.label,
-          metadata: {
-            batchId: args.batchId,
-            clientId: args.clientId,
-            position: index + 1,
-            requestId: item.requestId,
-            actorUserId: args.ownerUserId,
-            billingUserId,
-            teamId: args.teamId,
-          },
-        },
-      },
+      inputDigest: item.inputDigest,
+      reservation: creditGuard.reservations[index],
       creditCost: item.creditCost,
     }
   })
@@ -1024,10 +1196,12 @@ export async function createBackgroundJobsBatch(args: {
   const savedKeys: string[] = []
   try {
     for (const job of storedJobs) {
-      await saveJob(job)
+      if ("premium" in job.reservation) await handoffPremiumContentJob(job.reservation.premium, () => saveJob(job))
+      else await saveJob(job)
       savedKeys.push(jobKey(job.id))
     }
     for (const job of storedJobs) {
+      if (premium) continue // The handoff persisted this pointer while holding the brand lock.
       const key = requestKey(args.ownerUserId, args.kind, job.requestId)
       const claimed = await kv.set(key, job.id, { nx: true, ex: JOB_TTL_SECONDS })
       if (!claimed) throw new Error("批次任务编号发生冲突，请刷新后重试")
@@ -1036,9 +1210,12 @@ export async function createBackgroundJobsBatch(args: {
     await Promise.all(storedJobs.map(job => dispatchBackgroundJob(job.id, job.kind)))
     return { ok: true, jobs: storedJobs.map(toPublicJob) }
   } catch (error) {
-    for (const job of storedJobs) memoryJobs.delete(job.id)
-    if (savedKeys.length > 0) await Promise.all(savedKeys.map(key => kv.del(key).catch(() => 0)))
-    await refundReservedCredits(creditGuard.reservation)
+    if (!premium) {
+      for (const job of storedJobs) memoryJobs.delete(job.id)
+      if (savedKeys.length > 0) await Promise.all(savedKeys.map(key => kv.del(key).catch(() => 0)))
+    }
+    await creditGuard.rollback(storedJobs)
+    await clearClaims()
     throw error
   }
 }
@@ -1118,6 +1295,10 @@ export async function getBackgroundJob(
 ): Promise<BackgroundJobRecord | null> {
   let job = await getStoredJob(id)
   if (!job || job.ownerUserId !== ownerUserId) return null
+  if (premiumSettlementPending(job)) {
+    await settleJobCredits(id, job.status === "succeeded")
+    job = await getStoredJob(id) || job
+  }
   const runningIsStale = job.status === "running"
     && Date.now() - new Date(job.updatedAt).getTime() > JOB_TIMEOUT_MS + 60_000
   if ((job.status === "queued" || runningIsStale) && !activeJobs.has(id)) {
@@ -1147,6 +1328,7 @@ export async function getBackgroundJobByRequest(
 }
 
 export async function resumePendingBackgroundJobs(): Promise<void> {
+  await startPremiumContentReconciliation()
   let ids: string[] = []
   try {
     ids = await kv.smembers<string[]>(PENDING_SET_KEY)
@@ -1161,6 +1343,7 @@ export async function resumePendingBackgroundJobs(): Promise<void> {
     try {
       const job = await getStoredJob(id)
       if (!job || ["succeeded", "failed", "cancelled"].includes(job.status)) {
+        if (job && premiumSettlementPending(job)) await settleJobCredits(id, job.status === "succeeded")
         await kv.srem(PENDING_SET_KEY, id)
         continue
       }
@@ -1176,6 +1359,7 @@ export async function runBackgroundJobFromWorker(
 ): Promise<TaskWorkerOutcome> {
   const job = await getStoredJob(id)
   if (!job || ["succeeded", "failed", "cancelled"].includes(job.status)) {
+    if (job && premiumSettlementPending(job)) await settleJobCredits(id, job.status === "succeeded")
     if (job) await kv.srem(PENDING_SET_KEY, job.id)
     return {}
   }
@@ -1196,7 +1380,10 @@ export async function cancelBackgroundJob(
 ): Promise<BackgroundJobRecord | null> {
   const job = await getStoredJob(id)
   if (!job || job.ownerUserId !== ownerUserId) return null
-  if (["succeeded", "failed", "cancelled"].includes(job.status)) return toPublicJob(job)
+  if (["succeeded", "failed", "cancelled"].includes(job.status)) {
+    if (!job.creditsSettledAt) await settleJobCredits(id, job.status === "succeeded")
+    return toPublicJob(await getStoredJob(id) || job)
+  }
   if (job.result !== undefined) {
     const finishedAt = job.finishedAt || nowIso()
     const succeededForPersistence: StoredBackgroundJob = {
@@ -1236,5 +1423,5 @@ export async function cancelBackgroundJob(
   activeControllers.get(id)?.abort()
   await settleJobCredits(id, false)
   drainQueue()
-  return toPublicJob(cancelled)
+  return toPublicJob(await getStoredJob(id) || cancelled)
 }

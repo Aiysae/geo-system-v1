@@ -15,6 +15,7 @@ import type {
   ToolStep,
 } from "@/types/geo-strategy"
 import { mergeExtractedProfileIntoKnowledgeBase } from "@/lib/client-knowledge-base"
+import { resolveArticleOutputKind } from "@/lib/content-output"
 import { normalizeExtractedProfileForJob } from "@/lib/geo-strategy/extracted-profile-normalizer"
 import {
   arePenetrationQuestionsSemanticallySimilar,
@@ -34,6 +35,7 @@ const WORKSPACE_RESULT_KINDS = new Set<BackgroundJobKind>([
   "keywordExtract",
   "keywordAdvantages",
   "keywordStrategy",
+  "keywordTitles",
   "keywordWebsitePrompt",
 ])
 
@@ -161,9 +163,11 @@ export function applyBackgroundJobToClient(
     const article = typeof result.article === "string" ? result.article.trim() : ""
     if (!article) return failedModulePatch(client, { ...job, error: "\u6587\u7ae0\u5185\u5bb9\u751f\u6210\u4e0d\u5b8c\u6574\uff0c\u8bf7\u91cd\u65b0\u751f\u6210\u3002" }, jobState)
     const current = client.articleGeneration
+    const promptKey = (result.promptKey || current.promptKey) as ArticleGenerationState["promptKey"]
     const next: ArticleGenerationState = {
       ...current,
-      promptKey: (result.promptKey || current.promptKey) as ArticleGenerationState["promptKey"],
+      promptKey,
+      outputKind: resolveArticleOutputKind(promptKey),
       modelProvider: (result.modelProvider || current.modelProvider) as ArticleGenerationState["modelProvider"],
       model: typeof result.model === "string" ? result.model : current.model,
       output: article,
@@ -216,6 +220,9 @@ export function applyBackgroundJobToClient(
 
   const keyword = client.keywordStrategy
   if (!keyword) return jobState
+  if (job.kind === "keywordTitles" && typeof result.topic === "string" && Array.isArray(result.titles)) {
+    return { ...jobState, keywordStrategy: { ...keyword, titleSuggestions: { topic: result.topic, titles: result.titles.filter((title): title is string => typeof title === "string") } } }
+  }
   if (job.kind === "keywordExtract" && typeof result.project_name === "string") {
     const profile = normalizeExtractedProfileForJob(job.result as ExtractedProfile, job.id)
     const nextKeyword = {

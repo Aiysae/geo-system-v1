@@ -1,7 +1,7 @@
 "use client"
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import ModelAvatar from "@/components/model-avatar"
+import { ModelIdentity } from "@/components/model-identity"
 import type { ModelDiagnosisItem } from "@/types"
 
 type Key = "doubao" | "qwen" | "deepseek" | "kimi"
@@ -27,8 +27,7 @@ export default function ModelTabs({ data }: Props) {
             value={t.key}
             className="gap-1.5 rounded-md text-xs data-[state=active]:bg-white data-[state=active]:text-[#0958D9] data-[state=active]:shadow-sm sm:text-sm"
           >
-            <ModelAvatar model={t.key} size="xs" />
-            {t.label}
+            <ModelIdentity model={t.key} label={t.label} />
           </TabsTrigger>
         ))}
       </TabsList>

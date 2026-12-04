@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import fs from "node:fs/promises"
 import { createRequire } from "node:module"
 import path from "node:path"
@@ -15,7 +16,7 @@ const React = require("react") as typeof import("react")
 const { renderToBuffer } = require("@react-pdf/renderer") as typeof import("@react-pdf/renderer")
 const { CommercialReportDocument } = require("../src/lib/reports/commercial-report-document.tsx") as typeof import("../src/lib/reports/commercial-report-document")
 const { estimateGeoContentCost } = require("../src/lib/difficulty/content-cost-estimate.ts") as typeof import("../src/lib/difficulty/content-cost-estimate")
-const { DEFAULT_REPORT_BRANDING, resolveReportBranding } = require("../src/lib/report-branding.ts") as typeof import("../src/lib/report-branding")
+const { DEFAULT_REPORT_BRANDING, reportPublisherLabel, resolveReportBranding } = require("../src/lib/report-branding.ts") as typeof import("../src/lib/report-branding")
 const { ReportBrandingValidationError, validateReportBranding } = require("../src/lib/report-branding-validation.ts") as typeof import("../src/lib/report-branding-validation")
 
 const publicLogo = await fs.readFile(path.join(process.cwd(), "public", "logo.jpg"))
@@ -23,6 +24,51 @@ const logoDataUrl = `data:image/jpeg;base64,${publicLogo.toString("base64")}`
 
 assert.deepEqual(validateReportBranding(undefined), DEFAULT_REPORT_BRANDING)
 assert.deepEqual(resolveReportBranding({ mode: "custom", companyName: "", website: "" }), DEFAULT_REPORT_BRANDING)
+
+const fallbackValues = [
+  undefined,
+  null,
+  {},
+  { mode: "shitu", companyName: "不应采用的公司名", website: "https://example.com" },
+  { mode: "custom", companyName: "   ", website: "https://example.com", logoDataUrl: "data:image/png;base64,AAAA" },
+] satisfies Array<Parameters<typeof resolveReportBranding>[0]>
+for (const value of fallbackValues) {
+  assert.deepEqual(resolveReportBranding(value), DEFAULT_REPORT_BRANDING)
+}
+
+const defaultBrandingA = resolveReportBranding()
+const defaultBrandingB = resolveReportBranding()
+assert.notStrictEqual(defaultBrandingA, defaultBrandingB, "默认解析必须返回不同对象")
+assert.notStrictEqual(defaultBrandingA, DEFAULT_REPORT_BRANDING, "默认解析不得直接暴露共享对象")
+defaultBrandingA.companyName = "隔离修改不应传播"
+assert.deepEqual(defaultBrandingB, DEFAULT_REPORT_BRANDING)
+assert.equal(DEFAULT_REPORT_BRANDING.companyName, "杭州势途数字科技有限公司")
+
+const resolvedCustom = resolveReportBranding({
+  mode: "custom",
+  companyName: "  测试数字科技有限公司  ",
+  website: "  https://example.com/path  ",
+  logoDataUrl: "  data:image/png;base64,AAAA  ",
+})
+assert.deepEqual(resolvedCustom, {
+  mode: "custom",
+  companyName: "测试数字科技有限公司",
+  website: "https://example.com/path",
+  logoDataUrl: "data:image/png;base64,AAAA",
+})
+assert.deepEqual(resolveReportBranding({
+  mode: "custom",
+  companyName: "  测试公司  ",
+  website: "   ",
+  logoDataUrl: "   ",
+}), {
+  mode: "custom",
+  companyName: "测试公司",
+  website: "",
+  logoDataUrl: undefined,
+})
+assert.equal(reportPublisherLabel(DEFAULT_REPORT_BRANDING), "势途 GEO")
+assert.equal(reportPublisherLabel(resolvedCustom), "测试数字科技有限公司")
 
 const custom = validateReportBranding({
   mode: "custom",
@@ -243,6 +289,15 @@ const customPdf = await renderToBuffer(React.createElement(CommercialReportDocum
 }) as Parameters<typeof renderToBuffer>[0])
 assert.ok(defaultPdf.length > 100_000, "势途默认报告应成功渲染")
 assert.ok(customPdf.length > 100_000, "自定义白标报告应成功渲染")
+for (const [label, pdf] of [["default", defaultPdf], ["custom", customPdf]] as const) {
+  assert.equal(pdf.subarray(0, 5).toString("latin1"), "%PDF-", `${label} PDF header`)
+  assert.ok(pdf.subarray(-32).toString("latin1").includes("%%EOF"), `${label} PDF EOF marker`)
+}
+const pdfSummaries = {
+  default: { length: defaultPdf.length, sha256: createHash("sha256").update(defaultPdf).digest("hex") },
+  custom: { length: customPdf.length, sha256: createHash("sha256").update(customPdf).digest("hex") },
+}
+console.log(`report branding PDF summaries: ${JSON.stringify(pdfSummaries)}`)
 
 if (process.env.KEEP_REPORT_TEST_ARTIFACTS === "1") {
   const outputDir = path.join(process.cwd(), "tmp", "pdfs")

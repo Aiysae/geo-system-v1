@@ -59,8 +59,11 @@ const KIND_LABELS: Record<SystemOutputKind, string> = {
   keyword_advantages: "核心优势",
   keyword_strategy: "关键词策略",
   keyword_website_prompt: "第三方网站 Prompt",
+  keyword_titles: "独立生成标题",
   keyword_questions: "疑问句池",
   article_generation: "单篇文章",
+  image_text_generation: "图文生成",
+  image_text_image: "图文配图",
   article_batch: "批量文章",
   feedback_report: "执行反馈报告",
 }

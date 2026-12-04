@@ -1,0 +1,19 @@
+# Unified workspace acceptance
+
+Run `bash scripts/test-premium-journey.sh --workspace` after the workspace pages are ready. Set `PREMIUM_EVIDENCE_PARENT` to an existing evidence directory. The shared runner copies application sources without `.env.local`, starts disposable localhost PostgreSQL and Redis containers, and removes them on exit. The reused provider rejects outbound fetches; the browser also blocks remote URLs.
+
+`run.mts` creates two active brands with deliberately different data and balances, one inactive brand, an empty account, a foreign owner with a colliding brand ID, a managed account and a restricted client account. Known article, measurement and receipt history is synthetic. No AI generation, DNS verification, real media delivery or payment is requested.
+
+`browser.py` uses native Python Playwright to test the original article workspace, six new workspace destinations, brand switching, saved-output links, back/forward/reload/deep links, desktop and 390px mobile layouts, empty/failure states and authorization. Screenshots include the shared navigation and page. It verifies that the navigation phase preserves all six brand balances before submitting a single isolated local media order and recording its synthetic operator receipt. The final ledger checks allow only one news quota use for that explicit order and require zero compute usage.
+
+The evidence includes `acceptance.json`, incremental `browser-results.json`, screenshots and browser logs. A failed run also retains the rendered page, screenshot, traceback and disposable server log.
+
+For a focused visual recheck after the full suite, run `bash scripts/test-premium-journey.sh --workspace --headers`. It waits for fonts, images and navigation transitions, checks desktop header bounds and the fully expanded 390px drawer, and captures complete page frames without placing an order. Geometry is saved in `header-geometry.json`.
+
+For the system icon pass, use `bash scripts/test-premium-journey.sh --workspace --icons`. A single server covers the nine workspace modules, premium destinations, account/team/Agent/help and model administration at 1440px and 390px. It also opens the task center, account menu and knowledge dialog, records semantic SVG geometry and visible control names in `icon-geometry.json`, and captures settled viewport frames. This pass leaves all fixture balances unchanged.
+
+Add `--dom-only` to repeat the deterministic DOM and balance assertions without producing another screenshot batch. Closed native `details` content is excluded using the browser's visibility check.
+
+For the focused app-style icon pass, use `bash scripts/test-premium-journey.sh --workspace --app-icons`. This keeps the previous acceptance modes intact and checks six representative pages (the current home, article, media, site, detection model selector and model administration) at 1440px and 390px, plus the mobile drawer. It records actual gradient layers for hover, mouseleave, keyboard focus and reduced motion in `app-icon-geometry.json`, screenshots and a short `hover-interaction.webm`. This mode skips historical billing seeds, media orders and handoff/API regressions; it only compares unchanged fixture balances after browsing. Set `PREMIUM_EVIDENCE_PARENT` to a fresh evidence parent; `--dom-only` omits screenshots and video for a focused confirmation.
+
+The one follow-up for the 2026-11-05 pass adds `--confirm`: only home, its knowledge dialog, article/model settings and the legacy research heading are revisited at both widths. The 390px browser context has touch input; tapping the current home navigation checks that the icon does not keep a mouse hover gradient. Screenshots hide the Next development indicator through Playwright's screenshot-only style. Closed details and offscreen lazy images are excluded from the settled-frame wait using actual browser visibility.

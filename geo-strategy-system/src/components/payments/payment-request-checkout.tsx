@@ -306,7 +306,7 @@ export function PaymentRequestCheckout({
             <ArrowLeft className="h-4 w-4" />
             返回我的主页
           </Link>
-          <Image src="/brand/shitu-lockup-transparent-v2.png" alt="势途 GEO" width={150} height={45} className="h-9 w-auto object-contain" priority />
+          <Image src="/brand/shitu-lockup-transparent-v2.png" unoptimized alt="势途 GEO" width={150} height={45} className="h-9 w-auto object-contain" priority />
         </div>
       </header>
 
@@ -319,7 +319,7 @@ export function PaymentRequestCheckout({
                   <ShieldCheck className="h-4 w-4" />
                   势途 GEO 安全付款订单
                 </div>
-                <h1 className="mt-3 text-xl font-bold sm:text-2xl">{requestRecord.title}</h1>
+                <h1 className="geo-display-title mt-3 text-xl font-bold sm:text-2xl">{requestRecord.title}</h1>
                 <p className="mt-2 max-w-2xl text-sm leading-6 text-blue-100/85">
                   {requestRecord.note || "完成付款后，积分将自动加入当前账号，并同步计算 VIP 累计充值等级。"}
                 </p>
@@ -513,7 +513,7 @@ function ResultState({
   return (
     <div className="py-8 text-center">
       <span className={`mx-auto flex h-16 w-16 items-center justify-center rounded-xl ring-1 ${color}`}>{icon}</span>
-      <h2 className="mt-5 text-xl font-bold text-slate-950">{title}</h2>
+      <h2 className="geo-display-title mt-5 text-xl font-bold text-slate-950">{title}</h2>
       <p className="mx-auto mt-2 max-w-lg text-sm leading-6 text-slate-500">{detail}</p>
     </div>
   )

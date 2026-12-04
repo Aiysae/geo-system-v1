@@ -1,6 +1,7 @@
 import "server-only"
 
 import { articleCheckpointContext } from "@/lib/article-checkpoint"
+import { isQwenFlashArticleModel } from "@/lib/article-model-default"
 
 import { buildAiChatUrl } from "@/lib/ai-settings"
 import { classifyAiCredentialFailure } from "@/lib/ai-credential-failure-classifier"
@@ -55,6 +56,7 @@ export class ArticleModelWaitError extends Error {
 }
 
 export interface ArticleModelChatInput {
+  thinking?: "disabled"
   system: string
   user: string
   label: string
@@ -177,6 +179,13 @@ function articleModelExtraBody(
   model: ResolvedArticleModel,
   input: RuntimeArticleModelChatInput,
 ): Record<string, unknown> | undefined {
+  if (input.thinking === "disabled") {
+    if (model.providerKey === "deepseek") return { thinking: { type: "disabled" } }
+    if (model.providerKey === "qwen") return { enable_thinking: false }
+  }
+  if (isQwenFlashArticleModel(model.providerKey, model.model)) {
+    return { enable_thinking: true }
+  }
   if (input.mode === "judge" && model.providerKey === "qwen" && model.model === "qwen-plus") {
     return { enable_thinking: false }
   }

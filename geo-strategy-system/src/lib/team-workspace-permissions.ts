@@ -24,8 +24,11 @@ const BACKGROUND_JOB_MODULE: Record<BackgroundJobKind, TeamModuleKey> = {
   knowledgeImport: "client",
   keywordAdvantages: "keyword",
   keywordStrategy: "keyword",
+  keywordTitles: "keyword",
   keywordWebsitePrompt: "keyword",
   videoProduction: "article",
+  imageTextGeneration: "article",
+  imageTextImage: "article",
 }
 
 const FIELD_REQUIREMENTS: Partial<Record<keyof Client, WorkspacePermissionRequirement>> = {

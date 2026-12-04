@@ -28,6 +28,32 @@ function wrapContinuousText(text: string, maxUnits: number): string[] {
   return lines
 }
 
+function wrapWords(words: string[], maxUnits: number): string[] {
+  const lines: string[] = []
+  let line = ""
+
+  for (const word of words) {
+    const candidate = line ? `${line} ${word}` : word
+    if (textDisplayUnits(candidate) <= maxUnits) {
+      line = candidate
+      continue
+    }
+    if (line) {
+      lines.push(line)
+      line = ""
+    }
+    if (textDisplayUnits(word) <= maxUnits) {
+      line = word
+      continue
+    }
+    const chunks = wrapContinuousText(word, maxUnits)
+    lines.push(...chunks.slice(0, -1))
+    line = chunks.at(-1) || ""
+  }
+  if (line) lines.push(line)
+  return lines
+}
+
 /** Wraps a label without dropping any characters. The limit uses visual units:
  * CJK and other wide glyphs count as two, while Latin glyphs count as one. */
 export function wrapChartLabel(value: unknown, maxUnits = 18): string[] {
@@ -37,28 +63,5 @@ export function wrapChartLabel(value: unknown, maxUnits = 18): string[] {
   const safeLimit = Math.max(4, Math.floor(maxUnits))
   const words = text.split(/\s+/).filter(Boolean)
   if (words.length === 1) return wrapContinuousText(text, safeLimit)
-
-  const lines: string[] = []
-  let line = ""
-
-  for (const word of words) {
-    const candidate = line ? `${line} ${word}` : word
-    if (textDisplayUnits(candidate) <= safeLimit) {
-      line = candidate
-      continue
-    }
-    if (line) {
-      lines.push(line)
-      line = ""
-    }
-    if (textDisplayUnits(word) <= safeLimit) {
-      line = word
-      continue
-    }
-    const chunks = wrapContinuousText(word, safeLimit)
-    lines.push(...chunks.slice(0, -1))
-    line = chunks.at(-1) || ""
-  }
-  if (line) lines.push(line)
-  return lines
+  return wrapWords(words, safeLimit)
 }

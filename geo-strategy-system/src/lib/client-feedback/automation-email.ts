@@ -1,28 +1,10 @@
 import "server-only"
 
-import { sendSystemEmail } from "@/lib/auth-email"
+import { systemEmailBaseUrl as appBaseUrl, escapeEmailHtml as escapeHtml, sendSystemEmail } from "@/lib/auth-email"
 import type {
   ClientFeedbackAutomationReportResult,
   ClientFeedbackAutomationSchedule,
 } from "@/types/client-feedback"
-
-function appBaseUrl(): string {
-  return String(
-    process.env.APP_BASE_URL
-      || process.env.PUBLIC_APP_URL
-      || process.env.NEXT_PUBLIC_APP_URL
-      || "https://shitugeo.top",
-  ).trim().replace(/\/+$/, "")
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;")
-}
 
 function reportName(report: ClientFeedbackAutomationReportResult): string {
   return `${report.label} GEO 执行反馈`

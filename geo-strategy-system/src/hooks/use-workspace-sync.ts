@@ -161,6 +161,7 @@ export function useWorkspaceSync(
   const creatingClientsRef = useRef(new Set<string>())
   const saveTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
   const savingClientsRef = useRef(new Set<string>())
+  const syncActiveRef = useRef(false)
   const flushClientRef = useRef<(clientId: string, force?: boolean) => void>(() => undefined)
   const conflictRef = useRef<WorkspaceConflict | null>(null)
 
@@ -467,7 +468,7 @@ export function useWorkspaceSync(
     }
   }, [applySyncedClient])
 
-  const flushClient = useCallback(async (clientId: string, force = false) => {
+  const flushClient = useCallback(async function saveClient(clientId: string, force = false): Promise<void> {
     if (savingClientsRef.current.has(clientId)) return
     if (!force && conflictRef.current?.clientId === clientId) return
     if (pendingCreatesRef.current[clientId]) return
@@ -485,6 +486,7 @@ export function useWorkspaceSync(
     const query = params.size ? `?${params.toString()}` : ""
 
     let didConflict = false
+    let didSave = false
     try {
       const response = await fetch(
         `/api/workspace/clients/${encodeURIComponent(clientId)}${query}`,
@@ -527,6 +529,7 @@ export function useWorkspaceSync(
         throw new Error("云端保存响应不完整")
       }
       await acknowledgeCachedWorkspaceDraftPatch(storageUserId, clientId, patch)
+      didSave = true
       setSyncState({ phase: "saved", message: "已保存到云端", savedAt: new Date().toISOString() })
     } catch (error) {
       pendingPatchesRef.current[clientId] = {
@@ -540,10 +543,17 @@ export function useWorkspaceSync(
     } finally {
       savingClientsRef.current.delete(clientId)
       if (pendingPatchesRef.current[clientId] && !didConflict) {
-        saveTimersRef.current[clientId] = setTimeout(
-          () => flushClientRef.current(clientId),
-          150,
-        )
+        if (syncActiveRef.current) {
+          saveTimersRef.current[clientId] = setTimeout(
+            () => flushClientRef.current(clientId),
+            150,
+          )
+        } else if (didSave) {
+          // An in-flight save may have a newer edit behind it when the page leaves.
+          // Drain it with this save's original account/team scope; failed saves
+          // stay in the device draft and must not keep retrying after unmount.
+          void saveClient(clientId)
+        }
       }
     }
   }, [applySnapshot, applySyncedClient, storageUserId, teamId])
@@ -585,24 +595,24 @@ export function useWorkspaceSync(
     void persistCreate(client)
   }, [commitClient, persistCreate, restrictedClientId, storageUserId, teamId])
 
-  const handleDelete = useCallback((id: string) => {
+  const handleDelete = useCallback((id: string, alreadyDeleted = false) => {
     if (restrictedClientId || teamId) return
     const snapshot = clientsRef.current
     const directorySnapshot = clientDirectory
     const next = snapshot.filter(client => client.id !== id)
     clientsRef.current = next
     setClients(next)
-    setActiveIdState(next[0]?.id || null)
-    persistActiveId(storageUserId, next[0]?.id || null)
+    const nextId = alreadyDeleted ? null : next[0]?.id || null
+    setActiveIdState(nextId)
+    persistActiveId(storageUserId, nextId)
     void (async () => {
       try {
-        const response = await fetch(`/api/workspace/clients/${encodeURIComponent(id)}`, {
-          method: "DELETE",
-          credentials: "same-origin",
-        })
-        if (!response.ok && response.status !== 404) {
-          const body = await response.json().catch(() => ({})) as { error?: string }
-          throw new Error(body.error || `删除失败（HTTP ${response.status}）`)
+        if (!alreadyDeleted) {
+          const response = await fetch(`/api/workspace/clients/${encodeURIComponent(id)}`, { method: "DELETE", credentials: "same-origin" })
+          if (!response.ok && response.status !== 404) {
+            const body = await response.json().catch(() => ({})) as { error?: string }
+            throw new Error(body.error || `删除失败（HTTP ${response.status}）`)
+          }
         }
         delete manifestsRef.current[id]
         delete versionsRef.current[id]
@@ -730,7 +740,9 @@ export function useWorkspaceSync(
   }, [persistCreate, refresh, scheduleSave])
 
   useEffect(() => {
+    syncActiveRef.current = true
     const timers = saveTimersRef.current
+    const pendingPatches = pendingPatchesRef.current
     const onFocus = () => void refresh()
     const onVisibility = () => {
       if (document.visibilityState === "hidden") {
@@ -745,10 +757,16 @@ export function useWorkspaceSync(
     document.addEventListener("visibilitychange", onVisibility)
     const interval = window.setInterval(() => void refresh(), REFRESH_INTERVAL_MS)
     return () => {
+      syncActiveRef.current = false
       window.removeEventListener("focus", onFocus)
       document.removeEventListener("visibilitychange", onVisibility)
       window.clearInterval(interval)
       for (const timer of Object.values(timers)) clearTimeout(timer)
+      // Next.js route changes keep the document visible, so visibilitychange
+      // does not flush the 800 ms debounced edits before this component leaves.
+      for (const clientId of Object.keys(pendingPatches)) {
+        void flushClient(clientId)
+      }
     }
   }, [flushClient, refresh])
 
@@ -837,6 +855,7 @@ export function useWorkspaceSync(
     showMigration,
     legacyClientCount: legacyClients.length,
     handleSelect,
+    refreshDirectory: fetchManifests,
     handleCreate,
     handleDelete,
     handleChangeClient,

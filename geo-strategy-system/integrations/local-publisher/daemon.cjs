@@ -168,6 +168,7 @@ async function command(owner,action,input){
     case 'batch.draft.save':return store.saveBatchDraft(owner,input);
     case 'batch.draft.delete':return store.deleteBatchDraft(owner,input.id);
     case 'batch.create':{const b=store.createBatch(owner,input);void tick();return b;}
+    case 'batch.lookup':return store.lookupBatch(owner,input.requestKey);
     case 'task.url':return store.setTaskUrl(owner,input.id,input.url);
     // The two feedback actions are called by the GEO server's sync loop only; the browser route does not allow them.
     case 'feedback.pending':return store.feedbackPending(input.limit).map(t=>({...t,platform_name:capabilities.find(p=>p.id===t.platform)?.name||t.platform}));

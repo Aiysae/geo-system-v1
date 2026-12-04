@@ -8,10 +8,14 @@ export const DEFAULT_REPORT_BRANDING: ReportBrandingSettings = {
   website: SHITU_REPORT_WEBSITE,
 }
 
+function createDefaultReportBranding(): ReportBrandingSettings {
+  return { ...DEFAULT_REPORT_BRANDING }
+}
+
 export function resolveReportBranding(value?: Partial<ReportBrandingSettings> | null): ReportBrandingSettings {
-  if (value?.mode !== "custom") return { ...DEFAULT_REPORT_BRANDING }
+  if (value?.mode !== "custom") return createDefaultReportBranding()
   const companyName = String(value.companyName || "").trim()
-  if (!companyName) return { ...DEFAULT_REPORT_BRANDING }
+  if (!companyName) return createDefaultReportBranding()
   const website = String(value.website || "").trim()
   const logoDataUrl = String(value.logoDataUrl || "").trim()
   return {

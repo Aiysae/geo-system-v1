@@ -26,14 +26,17 @@ const {
   releaseKnowledgeImportCommitLease,
 } = storeModule
 
-function simplePdf(text: string): Buffer {
+function simplePdf(text: string, pages = 1): Buffer {
   const escaped = text.replace(/([\\()])/g, "\\$1")
+  const stream = `BT /F1 0.1 Tf 72 720 Td (${escaped}) Tj ET`
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    `<< /Type /Pages /Kids [${Array.from({length:pages},(_,i)=>`${4+i*2} 0 R`).join(" ")}] /Count ${pages} >>`,
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-    `<< /Length ${escaped.length + 34} >>\nstream\nBT /F1 12 Tf 72 720 Td (${escaped}) Tj ET\nendstream`,
+    ...Array.from({length:pages},(_,i)=>[
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5+i*2} 0 R >>`,
+      `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`,
+    ]).flat(),
   ]
   let body = "%PDF-1.4\n"
   const offsets = [0]
@@ -122,6 +125,35 @@ const parsedPdf = await parseKnowledgeImportFile({
 })
 assert.equal(parsedPdf.metadata.pageCount, 1)
 assert.match(parsedPdf.payloadFiles[0]?.content || "", /Verified service evidence/)
+const shortPdf=await parseKnowledgeImportFile({id:"short-pdf",name:"short.pdf",mimeType:"application/pdf",buffer:simplePdf("Shell 7mm")})
+assert.match(shortPdf.payloadFiles[0].content,/Shell 7mm/)
+
+const limitInput = { id:"limits", name:"limits.txt", mimeType:"text/plain" }
+const exactText = "A".repeat(90_000)
+const acceptedText = await parseKnowledgeImportFile({...limitInput, buffer:Buffer.from(exactText)})
+assert.equal(acceptedText.payloadFiles.length,7)
+assert.equal(acceptedText.payloadFiles.map(f=>f.content.split("\n").slice(2).join("\n")).join(""),exactText)
+await assert.rejects(parseKnowledgeImportFile({...limitInput,buffer:Buffer.from(exactText+"Z")}),/90,000 字符.*拆分/)
+const boundaryPdf = await parseKnowledgeImportFile({...limitInput,name:"80-pages.pdf",buffer:simplePdf("All page evidence remains readable",80)})
+assert.equal(boundaryPdf.metadata.pageCount,80)
+assert.equal(boundaryPdf.payloadFiles.length,80)
+assert.match(boundaryPdf.payloadFiles[79].content,/第 80 页/)
+await assert.rejects(parseKnowledgeImportFile({...limitInput,name:"81-pages.pdf",buffer:simplePdf("Page limit evidence",81)}),/共 81 页.*80 页.*拆分/)
+await assert.rejects(parseKnowledgeImportFile({...limitInput,name:"aggregate.pdf",buffer:simplePdf("A".repeat(1200),80)}),/90,000 字符.*拆分/)
+await assert.rejects(parseKnowledgeImportFile({...limitInput,name:"too-many.csv",buffer:Buffer.from("one,two\n".repeat(5001))}),/5,000 行.*拆分/)
+const largeWorkbook=await JSZip.loadAsync(await simpleXlsx())
+const sheetText=await largeWorkbook.file("xl/worksheets/sheet1.xml")!.async("string")
+largeWorkbook.file("xl/worksheets/sheet1.xml",sheetText.replace("</sheetData>",'<row r="3001"><c r="A3001" t="inlineStr"><is><t>尾行资料</t></is></c></row></sheetData>'))
+await assert.rejects(parseKnowledgeImportFile({...limitInput,name:"3001-rows.xlsx",buffer:await largeWorkbook.generateAsync({type:"nodebuffer"})}),/3,000 行.*拆分/)
+const manySheets=await JSZip.loadAsync(await simpleXlsx())
+const sheetItems=Array.from({length:31},(_,i)=>({id:i+1,name:"Sheet"+(i+1)}))
+manySheets.file("xl/workbook.xml",(await manySheets.file("xl/workbook.xml")!.async("string")).replace(/<sheets>[\s\S]*?<\/sheets>/,
+  "<sheets>"+sheetItems.map(s=>`<sheet name="${s.name}" sheetId="${s.id}" r:id="rId${s.id}"/>`).join("")+"</sheets>"))
+manySheets.file("xl/_rels/workbook.xml.rels",(await manySheets.file("xl/_rels/workbook.xml.rels")!.async("string")).replace(/<Relationship Id=[\s\S]*?<\/Relationships>/,
+  sheetItems.map(s=>`<Relationship Id="rId${s.id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${s.id}.xml"/>`).join("")+"</Relationships>"))
+for(const s of sheetItems)manySheets.file(`xl/worksheets/sheet${s.id}.xml`,sheetText)
+await assert.rejects(parseKnowledgeImportFile({...limitInput,name:"31-sheets.xlsx",buffer:await manySheets.generateAsync({type:"nodebuffer"})}),/30 个工作表.*拆分/)
+console.log("PASS parser preserves a 9-character PDF fact, all 80 pages and all 90,000 characters; rejects page 81, character 90,001, cross-page total >90,000, CSV row 5,001, Excel row 3,001 and sheet 31.")
 
 const knowledgeBase = normalizeClientKnowledgeBase({
   schemaVersion: 2,
@@ -227,7 +259,7 @@ const candidates = buildKnowledgeImportCandidates({
   knowledgeBase,
   importId: "import_test_001",
 })
-assert.equal(candidates.length, 5)
+assert.equal(candidates.length, 6)
 assert.equal(candidates.find(item => item.title === "服务认证")?.selected, false)
 assert.ok(candidates.find(item => item.title === "服务认证")?.duplicateOf)
 assert.equal(candidates.find(item => item.title === "标准服务价格")?.selected, false)
@@ -236,6 +268,18 @@ assert.equal(candidates.find(item => item.title === "全国交付能力")?.selec
 assert.equal(candidates.find(item => item.title === "提示词内容")?.selected, false)
 assert.ok(candidates.find(item => item.title === "提示词内容")?.issues?.length)
 assert.equal(candidates.find(item => item.title === "其他品牌优势")?.selected, false)
+assert.equal(candidates.find(item => item.title === "用户画像")?.content,"企业客户")
+const audienceCandidates = buildKnowledgeImportCandidates({
+  profile:{...profile,knowledge_assets:[]},files,knowledgeBase,importId:"audience-only",
+})
+assert.equal(audienceCandidates.length,1)
+assert.deepEqual([audienceCandidates[0].kind,audienceCandidates[0].title,audienceCandidates[0].content],["other","用户画像","企业客户"])
+const audienceMerged=mergeApprovedKnowledgeCandidates({knowledgeBase,candidates:audienceCandidates,files,importId:"audience-only",subjectName:"势途测试",subjectType:"brand"})
+const audienceAsset=audienceMerged.knowledgeBase.assets.find(a=>a.title==="用户画像")!
+assert.equal(audienceAsset.status,"reviewed")
+assert.equal(audienceAsset.sourceFileName,"客户资料.txt")
+assert.ok(knowledgeModule.selectKnowledgeAssets({knowledgeBase:audienceMerged.knowledgeBase,query:"用户画像 企业客户",limit:3}).some(a=>a.id===audienceAsset.id))
+console.log("PASS audience-only extraction becomes a reviewable other candidate, keeps its file evidence after approval and is retrieved for user-profile queries.")
 
 const approved = candidates.map(candidate => ({
   ...candidate,
@@ -254,6 +298,16 @@ assert.equal(merged.knowledgeBase.assets.find(item => item.id === "asset_existin
 assert.ok(merged.knowledgeBase.assets.some(item => item.title === "全国交付能力" && item.status === "reviewed"))
 assert.ok(merged.knowledgeBase.sources.some(source => source.fileName === "客户资料.txt"))
 assert.ok(merged.knowledgeBase.claims.some(claim => claim.statement === "服务范围覆盖全国。"))
+const uploadedSource = merged.knowledgeBase.sources.find(source => source.fileName === "客户资料.txt")!
+const importedClaim = merged.knowledgeBase.claims.find(claim => claim.statement === "服务范围覆盖全国。")!
+assert.ok(importedClaim.sourceIds.includes(uploadedSource.id), "the article must retain its reviewed file evidence")
+const legacyKnowledge = { ...merged.knowledgeBase, claims: merged.knowledgeBase.claims.map(claim => ({ ...claim, sourceIds: [] })) }
+const renormalize = (base: ClientKnowledgeBase) => normalizeClientKnowledgeBase(base, { subjectType: "brand" })
+  .claims.find(claim => claim.id === importedClaim.id)!.sourceIds
+assert.ok(renormalize(legacyKnowledge).includes(uploadedSource.id))
+assert.ok(!renormalize({ ...legacyKnowledge, sources: [...legacyKnowledge.sources,
+  { ...uploadedSource, id: "other-file-version", contentHash: "different-bytes" },
+] }).includes(uploadedSource.id), "a filename alone must not choose between different versions")
 assert.ok(merged.knowledgeBase.revision > knowledgeBase.revision)
 
 const importInput = {
@@ -268,6 +322,10 @@ const [firstRecord, secondRecord] = await Promise.all([
   createKnowledgeImportRecord(importInput),
 ])
 assert.equal(firstRecord.id, secondRecord.id)
+await assert.rejects(createKnowledgeImportRecord({ ...importInput, clientId: "sister_brand" }), storeModule.KnowledgeImportRequestConflict)
+await assert.rejects(createKnowledgeImportRecord({ ...importInput, files: importInput.files.map(file => ({
+  ...file, metadata: { ...file.metadata, sha256: "changed-document" },
+})) }), storeModule.KnowledgeImportRequestConflict)
 
 const firstLease = await acquireKnowledgeImportCommitLease(firstRecord.id)
 assert.ok(firstLease)

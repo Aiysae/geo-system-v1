@@ -185,6 +185,7 @@ export default function ArticleStrategyWorkspace({
     methodology: basePayload.methodology,
     outputTrack: videoScriptTrack ? "video_script" : "article",
     videoScriptConfig: basePayload.videoScriptConfig,
+    audiencePersonaId: basePayload.audiencePersonaId,
   })
   const totalCredits = plan.reduce((sum, task) => sum + itemCost(task), 0)
   function updateSelection(next: Set<string>) {

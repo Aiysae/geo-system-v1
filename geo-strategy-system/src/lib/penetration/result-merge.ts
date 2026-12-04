@@ -146,7 +146,7 @@ export function replacePenetrationModelAnswers(args: {
   return {
     ...rebuilt,
     modelReruns: [
-      ...(args.base.modelReruns || []).filter(existing => existing.jobId !== record.jobId),
+      ...(args.base.modelReruns || []).filter(existing => existing.jobId !== record.jobId || existing.model !== record.model),
       record,
     ],
   }

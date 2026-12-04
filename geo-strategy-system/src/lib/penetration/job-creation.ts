@@ -4,16 +4,19 @@ import { createHash, randomUUID } from "crypto"
 import { ADAPTERS } from "@/lib/llm"
 import { excludedSubjectsFor } from "@/lib/penetration/excluded-subjects"
 import { kv } from "@/lib/kv"
-import { jobIdFromRequest, normalizeJobRequestId } from "@/lib/job-request-idempotency"
+import { acquireJobRequest, jobIdFromRequest, jobPayloadHash, normalizeJobRequestId, releaseJobRequestClaim } from "@/lib/job-request-idempotency"
 import {
   createPenetrationJob,
   getPenetrationJob,
+  getPenetrationJobForRequest,
   rerunMarkerMutation,
   type PenetrationJobRequest,
 } from "@/lib/penetration/jobs"
 import { getPenetrationModelReadiness } from "@/lib/penetration/model-readiness"
-import { normalizePenetrationQuestionIntentHints } from "@/lib/penetration/sample-design"
+import { normalizePenetrationQuestionIntentHints, questionIdentityKey } from "@/lib/penetration/sample-design"
 import { estimateFeatureCredits, getFeaturePrice } from "@/lib/pricing"
+import { getContentPremiumSubscription, reservePremiumContentJobs } from "@/lib/premium/content-billing"
+import { releasePremiumOperation, type PremiumOperationRef } from "@/lib/premium/store"
 import { hasTeamPermission } from "@/lib/team-permissions"
 import { requireOperationAccess, type OperationAccessContext } from "@/lib/team-access"
 import {
@@ -43,6 +46,7 @@ import {
 export const MAX_PENETRATION_QUESTIONS = 600
 
 const CLIENT_CREATION_LOCK_SECONDS = 180
+const RECENT_RERUN_REVIEW_LIMIT = 10
 
 export class PenetrationJobSubmissionError extends Error {
   readonly status: number
@@ -62,7 +66,7 @@ export type PenetrationJobSubmissionInput = {
   teamId?: string
   requestId: string
   operation?: PenetrationJobOperation
-  /** Single-model re-run: "overwrite" replaces the answers, "compare" waits for a decision. */
+  /** Scoped re-run: "overwrite" replaces the answers, "compare" waits for a decision. */
   rerunMode?: unknown
   questions?: unknown
   questionIntents?: unknown
@@ -85,6 +89,7 @@ export type PenetrationJobSubmissionInput = {
 }
 
 export type PenetrationJobSubmissionResult = {
+  reused?: boolean
   job: PenetrationJobRecord
   access: OperationAccessContext
   client: Client
@@ -231,15 +236,22 @@ export async function submitPenetrationJob(
   })
   const requestId = normalizeJobRequestId(input.requestId)
   const jobId = jobIdFromRequest("pjob", actorUserId, requestId)
-  const existing = await getPenetrationJob(jobId, actorUserId)
-    || await getPenetrationJob(jobId, access.dataOwnerUserId)
-  if (existing) {
+  const inputDigest = jobPayloadHash({ ...input, actorUserId, clientId, requestId })
+  const acquired = await acquireJobRequest({ namespace: "penetration", ownerUserId: actorUserId, requestId,
+    existingJobId: jobId,
+    loadExisting: id => getPenetrationJobForRequest(id, actorUserId, clientId, access.teamId, inputDigest) })
+  if (acquired.status === "pending") {
+    throw new PenetrationJobSubmissionError("检测任务正在创建，系统会自动重试", 409)
+  }
+  if (acquired.status === "existing") {
+    const existing = acquired.job
     const currentClient = (await listWorkspaceClients(access.dataOwnerUserId))
       .find(item => item.client.id === clientId)?.client
     if (!currentClient) {
       throw new PenetrationJobSubmissionError("当前客户不存在或已被删除，请刷新页面后重试", 404)
     }
     return {
+      reused: true,
       job: existing,
       access,
       client: currentClient,
@@ -254,6 +266,7 @@ export async function submitPenetrationJob(
 
   let lock: { key: string; token: string } | null = null
   let reservation: CreditReservation | null = null
+  let premiumReservation: PremiumOperationRef | undefined
   let markerSet = false
   try {
     lock = await acquireClientLock(access.dataOwnerUserId, clientId)
@@ -267,23 +280,33 @@ export async function submitPenetrationJob(
       ? "append"
       : input.operation === "model_rerun"
         ? "model_rerun"
-        : "replace"
+        : input.operation === "question_rerun"
+          ? "question_rerun"
+          : "replace"
+    const isRerun = operation === "model_rerun" || operation === "question_rerun"
 
-    // Re-runs of different models run side by side; anything else runs alone.
-    const runningJobs = (await Promise.all(
-      Array.from(new Set([currentClient.penetrationJobId, ...(currentClient.penetrationRerunJobIds || [])]))
-        .filter((id): id is string => Boolean(id) && id !== jobId)
-        .map(id => getPenetrationJob(id, access.dataOwnerUserId)),
-    )).filter((job): job is PenetrationJobRecord => Boolean(job && activeJob(job.status)))
-    const runningWholeJob = runningJobs.find(job => job.operation !== "model_rerun")
-    if (runningWholeJob || (operation !== "model_rerun" && runningJobs.length > 0)) {
+    // Different questions (or different models) can be re-run side by side.
+    // Whole-report runs and mixed model/question re-runs stay exclusive.
+    const trackedJobIds = Array.from(new Set([currentClient.penetrationJobId, currentClient.penetrationRerunJobId, ...(currentClient.penetrationRerunJobIds || [])]))
+      .filter((id): id is string => Boolean(id) && id !== jobId)
+    const trackedJobs = (await Promise.all(
+      trackedJobIds.map(id => getPenetrationJob(id, access.dataOwnerUserId)),
+    )).filter((job): job is PenetrationJobRecord => Boolean(job))
+    const runningJobs = trackedJobs.filter(job => activeJob(job.status) || job.modelRerun?.decision === "running")
+    // Keep every running/pending re-run, but retain only the usual ten old
+    // review cards. Expired records need no further polling on later visits.
+    const retainedJobIds = new Set([
+      ...trackedJobs.filter(job => activeJob(job.status) || ["running", "pending"].includes(job.modelRerun?.decision || "")),
+      ...trackedJobs.filter(job => !activeJob(job.status) && !["running", "pending"].includes(job.modelRerun?.decision || "")).slice(-RECENT_RERUN_REVIEW_LIMIT),
+    ].map(job => job.id))
+    const obsoleteJobIds = new Set(trackedJobIds.filter(id => !retainedJobIds.has(id)))
+    const conflictingJob = runningJobs.find(job => !isRerun || job.operation !== operation)
+    if (conflictingJob) {
       throw new PenetrationJobSubmissionError(
-        runningWholeJob
-          ? "当前客户已有检测任务在运行，可在任务中心查看进度"
-          : "有模型正在单独重新检测，请等它结束后再开始检测",
+        "当前客户有其他范围的检测任务在运行，请等它结束后再开始检测",
         409,
         "PENETRATION_CLIENT_BUSY",
-        { jobId: (runningWholeJob || runningJobs[0]).id },
+        { jobId: conflictingJob.id },
       )
     }
     // A finished job's marker may be taken over.
@@ -291,8 +314,8 @@ export async function submitPenetrationJob(
       && currentClient.penetrationJobId !== jobId
       ? currentClient.penetrationJobId
       : undefined
-    if (operation === "model_rerun" && !currentClient.penetration) {
-      throw new PenetrationJobSubmissionError("还没有检测结果，无法单独重新检测某个模型")
+    if (isRerun && !currentClient.penetration) {
+      throw new PenetrationJobSubmissionError("请先完成一次检测，再单独重新检测")
     }
     const useSaved = Boolean(input.useSavedInputs)
     const questions = useSaved ? stringList(currentClient.questions) : stringList(input.questions)
@@ -319,6 +342,16 @@ export async function submitPenetrationJob(
     if (operation === "model_rerun" && requestedModels.length !== 1) {
       throw new PenetrationJobSubmissionError("单模型重新检测一次只能选择一个模型")
     }
+    if (operation === "question_rerun") {
+      if (questions.length !== 1) {
+        throw new PenetrationJobSubmissionError("单句重新检测一次只能选择一个疑问句")
+      }
+      const originalQuestions = Object.values(currentClient.penetration?.byModel || {})
+        .flatMap(items => (items || []).map(item => item.question.trim()))
+      if (!originalQuestions.includes(questions[0])) {
+        throw new PenetrationJobSubmissionError("请选择已有检测结果中的疑问句重新检测")
+      }
+    }
     const sameModelRerun = operation === "model_rerun"
       ? runningJobs.find(job => job.modelRerun?.model === requestedModels[0])
       : undefined
@@ -328,6 +361,18 @@ export async function submitPenetrationJob(
         409,
         "PENETRATION_CLIENT_BUSY",
         { jobId: sameModelRerun.id },
+      )
+    }
+    const sameQuestionRerun = operation === "question_rerun"
+      ? runningJobs.find(job => job.modelRerun?.question
+        && questionIdentityKey(job.modelRerun.question) === questionIdentityKey(questions[0]))
+      : undefined
+    if (sameQuestionRerun) {
+      throw new PenetrationJobSubmissionError(
+        "这句疑问句正在重新检测，请勿重复提交；其他疑问句可以继续检测",
+        409,
+        "PENETRATION_CLIENT_BUSY",
+        { jobId: sameQuestionRerun.id },
       )
     }
 
@@ -397,7 +442,7 @@ export async function submitPenetrationJob(
         { skipped },
       )
     }
-    if (operation === "model_rerun" && activeModels.length === 0) {
+    if (isRerun && activeModels.length === 0) {
       throw new PenetrationJobSubmissionError(
         `${skipped.join("、")}，暂时无法重新检测`,
         400,
@@ -435,7 +480,7 @@ export async function submitPenetrationJob(
       clientName: currentClient.name,
       runId: requestId,
       operation,
-      ...(operation === "model_rerun"
+      ...(isRerun
         ? { rerunMode: input.rerunMode === "overwrite" ? "overwrite" as const : "compare" as const }
         : {}),
       subjectType,
@@ -460,39 +505,50 @@ export async function submitPenetrationJob(
     }
     const slotCount = slotSelection?.length || sampledQuestions.length * activeModels.length
     const estimatedCredits = estimateFeatureCredits("penetrationSlot", slotCount)
-    const creditGuard = await reserveCreditsForUser(access.billingUserId, estimatedCredits, {
-      featureKey: "penetrationSlot",
-      source: input.origin === "automation"
-        ? "automation:penetration"
-        : "api:penetration:jobs",
-      sourceId: jobId,
-      description: getFeaturePrice("penetrationSlot").label,
-      metadata: {
-        clientId,
-        modelCount: activeModels.length,
-        questionCount: questions.length,
-        samplesPerQuestion,
-        slotCount,
-        selectiveRetry: Boolean(slotSelection),
-        subjectType,
-        actorUserId: access.actorUserId,
-        billingUserId: access.billingUserId,
-        workspaceOwnerUserId: access.dataOwnerUserId,
-        teamId: access.teamId,
-        origin: request.origin,
-        automationScheduleId: input.automationScheduleId,
-        automationExecutionId: input.automationExecutionId,
-      },
-    })
-    if (!creditGuard.ok) throw await creditError(creditGuard.response)
-    reservation = creditGuard.reservation
+    const subscription = await getContentPremiumSubscription({ ownerUserId: access.actorUserId, clientId,
+      teamId: access.teamId, workspaceOwnerUserId: access.dataOwnerUserId, billingUserId: access.billingUserId })
+    if (subscription) {
+      const [ref] = await reservePremiumContentJobs(subscription, [{ requestId, inputDigest,
+        kind: "penetration", featureKey: "penetrationSlot", units: slotCount }])
+      premiumReservation = ref
+    } else {
+      const creditGuard = await reserveCreditsForUser(access.billingUserId, estimatedCredits, {
+        featureKey: "penetrationSlot",
+        source: input.origin === "automation"
+          ? "automation:penetration"
+          : "api:penetration:jobs",
+        sourceId: jobId,
+        description: getFeaturePrice("penetrationSlot").label,
+        metadata: {
+          clientId,
+          modelCount: activeModels.length,
+          questionCount: questions.length,
+          samplesPerQuestion,
+          slotCount,
+          selectiveRetry: Boolean(slotSelection),
+          subjectType,
+          actorUserId: access.actorUserId,
+          billingUserId: access.billingUserId,
+          workspaceOwnerUserId: access.dataOwnerUserId,
+          teamId: access.teamId,
+          origin: request.origin,
+          automationScheduleId: input.automationScheduleId,
+          automationExecutionId: input.automationExecutionId,
+        },
+      })
+      if (!creditGuard.ok) throw await creditError(creditGuard.response)
+      reservation = creditGuard.reservation
+    }
 
     const marked = await mutateWorkspaceClientLatest({
       userId: access.dataOwnerUserId,
       clientId,
       mutate: current => {
         // Re-runs are followed in their own list, beside a finished job's marker.
-        if (operation === "model_rerun") return rerunMarkerMutation(current, jobId, true)
+        if (isRerun) return rerunMarkerMutation({
+          ...current,
+          penetrationRerunJobIds: current.penetrationRerunJobIds?.filter(id => !obsoleteJobIds.has(id)),
+        }, jobId, true)
         return current.penetrationJobId
           && current.penetrationJobId !== jobId
           && current.penetrationJobId !== replaceableWorkspaceJobId
@@ -500,7 +556,7 @@ export async function submitPenetrationJob(
           : { patch: { penetrationJobId: jobId } }
       },
     })
-    const markedJob = operation === "model_rerun"
+    const markedJob = isRerun
       ? marked?.client.penetrationRerunJobIds?.includes(jobId)
       : marked?.client.penetrationJobId === jobId
     if (!marked || !markedJob) {
@@ -518,13 +574,16 @@ export async function submitPenetrationJob(
       ownerUserId: access.actorUserId,
       workspaceOwnerUserId: access.dataOwnerUserId,
       teamId: access.teamId,
-      reservation,
+      reservation: reservation ?? undefined,
+      premiumReservation,
+      inputDigest,
       skipped,
-      baseResult: operation === "append" || operation === "model_rerun"
+      baseResult: operation === "append" || isRerun
         ? currentClient.penetration
         : undefined,
     })
     reservation = null
+    premiumReservation = undefined
     return {
       job,
       access,
@@ -538,6 +597,7 @@ export async function submitPenetrationJob(
     }
   } catch (error) {
     await refundReservedCreditsQuietly(reservation)
+    if (premiumReservation) await releasePremiumOperation(premiumReservation)
     if (markerSet) {
       await clearWorkspaceJobMarker({
         ownerUserId: access.dataOwnerUserId,
@@ -548,5 +608,6 @@ export async function submitPenetrationJob(
     throw error
   } finally {
     await releaseClientLock(lock)
+    await releaseJobRequestClaim(acquired.claim)
   }
 }

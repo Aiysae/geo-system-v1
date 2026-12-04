@@ -108,6 +108,7 @@ CREATE INDEX IF NOT EXISTS geo_task_reads_v1_user_read_idx
 `
 
 const SOURCES: TaskCenterSource[] = [
+  "geoWorkflow",
   "background",
   "penetration",
   "difficulty",

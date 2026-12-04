@@ -470,7 +470,7 @@ export async function authenticateAgentToken(rawToken: string): Promise<AgentTok
 }
 
 export function agentTokenAllowsClient(
-  token: AgentTokenRecord,
+  token: Pick<AgentTokenRecord, "clientMode" | "clientGrants">,
   clientId: string,
   teamId?: string,
 ): boolean {

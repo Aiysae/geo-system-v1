@@ -352,6 +352,15 @@ class Store {
       return {id:batchId,reused:false,count:accounts.length*articles.length};
     });
   }
+  lookupBatch(owner,requestKey) {
+    const batch=this.db.prepare('SELECT id FROM batches WHERE owner=? AND request_key=?').get(owner,text(requestKey,100,'请求编号'));
+    if(!batch)return null;
+    const tasks=this.db.prepare(`SELECT t.id,t.batch_id,t.account_id,t.article_id,t.mode,t.state,t.phase,t.attempts,t.audit_attempts,t.next_run,t.remote_id,t.message,t.updated_at,
+      t.remote_url,t.client_id,t.team_id,t.published_at,t.feedback_state,t.feedback_message,
+      a.label account_name,a.platform,json_extract(t.snapshot,'$.title') title FROM tasks t JOIN accounts a ON a.id=t.account_id
+      WHERE t.owner=? AND t.batch_id=? ORDER BY t.created_at,t.id`).all(owner,batch.id);
+    return {id:batch.id,tasks};
+  }
   saveBatchDraft(owner,input){
     const name=text(input.name,100,'方案名称');
     const accountIds=[...new Set(input.accountIds||[])],articleIds=[...new Set(input.articleIds||[])];

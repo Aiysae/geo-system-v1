@@ -68,16 +68,8 @@ function jpegDimensions(buffer: Buffer): { width: number; height: number } | nul
   return null
 }
 
-function validatedLogoDataUrl(value: unknown): string | undefined {
-  const raw = typeof value === "string" ? value.trim() : ""
-  if (!raw) return undefined
-  const match = raw.match(/^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/]+={0,2})$/)
-  if (!match) throw new ReportBrandingValidationError("Logo 仅支持 PNG 或 JPG 图片")
-  const buffer = Buffer.from(match[2], "base64")
-  if (buffer.length === 0 || buffer.length > MAX_LOGO_BYTES) {
-    throw new ReportBrandingValidationError("Logo 处理后不能超过 600KB")
-  }
-  const dimensions = match[1] === "image/png" ? pngDimensions(buffer) : jpegDimensions(buffer)
+function validateLogoDimensions(buffer: Buffer, mime: string): void {
+  const dimensions = mime === "image/png" ? pngDimensions(buffer) : jpegDimensions(buffer)
   if (!dimensions) throw new ReportBrandingValidationError("Logo 图片内容损坏或格式不受支持")
   if (
     dimensions.width < MIN_LOGO_DIMENSION
@@ -87,6 +79,18 @@ function validatedLogoDataUrl(value: unknown): string | undefined {
   ) {
     throw new ReportBrandingValidationError("Logo 尺寸应在 16×16 至 2400×2400 像素之间")
   }
+}
+
+function validatedLogoDataUrl(value: unknown): string | undefined {
+  const raw = typeof value === "string" ? value.trim() : ""
+  if (!raw) return undefined
+  const match = raw.match(/^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/]+={0,2})$/)
+  if (!match) throw new ReportBrandingValidationError("Logo 仅支持 PNG 或 JPG 图片")
+  const buffer = Buffer.from(match[2], "base64")
+  if (buffer.length === 0 || buffer.length > MAX_LOGO_BYTES) {
+    throw new ReportBrandingValidationError("Logo 处理后不能超过 600KB")
+  }
+  validateLogoDimensions(buffer, match[1])
   return `data:${match[1]};base64,${buffer.toString("base64")}`
 }
 

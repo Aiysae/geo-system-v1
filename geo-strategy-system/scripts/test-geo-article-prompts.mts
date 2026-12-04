@@ -13,6 +13,7 @@ const { ARTICLE_PROMPT_OPTIONS } = require("../src/lib/article-prompt-meta.ts") 
 const {
   getArticlePromptTemplate,
   LONGFORM_CONTENT_COMPILER_PROMPT,
+  METHOD_LONGFORM_CONTENT_COMPILER_PROMPT,
 } = require("../src/lib/article-prompts.ts") as typeof ArticlePromptsModule
 const {
   CLIENT_CASE_STUDY_PROMPT,
@@ -111,6 +112,7 @@ const fixtures: Array<{
 assert.equal(new Set(fixtures.map(item => item.key)).size, 10)
 const previousMethodologyVersion = process.env.GEO_METHODOLOGY_VERSION
 const activeLongformTemplates = new Set<string>()
+const methodLongformTemplates = new Set<string>()
 
 for (const fixture of fixtures) {
   assert.equal(
@@ -132,8 +134,17 @@ for (const fixture of fixtures) {
   activeLongformTemplates.add(template?.template || "")
   assert.equal(template?.maxTokens, 12000)
 
+  const methodTemplate = getArticlePromptTemplate(fixture.key, { methodRouting: true })
+  assert.ok(methodTemplate?.template.includes(METHOD_LONGFORM_CONTENT_COMPILER_PROMPT))
+  assert.ok(!methodTemplate?.template.includes(fixture.prompt), "method-v1 must not append the old full template")
+  assert.ok(!methodTemplate?.template.includes(LONGFORM_CONTENT_COMPILER_PROMPT))
+  assert.equal(methodTemplate?.maxTokens, template?.maxTokens)
+  assert.equal(methodTemplate?.temperature, template?.temperature)
+  methodLongformTemplates.add(methodTemplate?.template || "")
+
   process.env.GEO_METHODOLOGY_VERSION = "legacy"
   assert.equal(getArticlePromptTemplate(fixture.key)?.template, fixture.prompt)
+  assert.equal(getArticlePromptTemplate(fixture.key, { methodRouting: true })?.template, fixture.prompt)
 
   const option = ARTICLE_PROMPT_OPTIONS.find(item => item.key === fixture.key)
   assert.equal(option?.title, fixture.title)
@@ -143,6 +154,7 @@ for (const fixture of fixtures) {
   assert.equal(getFeaturePrice(featureKey).credits, fixture.credits)
 }
 assert.equal(activeLongformTemplates.size, fixtures.length)
+assert.equal(methodLongformTemplates.size, 1, "the selected method is injected by the compiler exactly once")
 if (previousMethodologyVersion === undefined) delete process.env.GEO_METHODOLOGY_VERSION
 else process.env.GEO_METHODOLOGY_VERSION = previousMethodologyVersion
 
@@ -156,6 +168,9 @@ assert.equal(
 )
 
 const brandVideoTemplate = getArticlePromptTemplate("brandSingleQuestionVideoScript")
+for (const key of ["shortVideoScript", "brandSingleQuestionVideoScript", "rewrite"] as const) {
+  assert.deepEqual(getArticlePromptTemplate(key, { methodRouting: true }), getArticlePromptTemplate(key))
+}
 const brandVideoOption = ARTICLE_PROMPT_OPTIONS.find(
   option => option.key === "brandSingleQuestionVideoScript",
 )
@@ -171,4 +186,4 @@ assert.match(BRAND_SINGLE_QUESTION_VIDEO_SCRIPT_PROMPT, /一条视频只解决�
 assert.match(BRAND_SINGLE_QUESTION_VIDEO_SCRIPT_PROMPT, /【本条采用的专业视角】/)
 assert.match(BRAND_SINGLE_QUESTION_VIDEO_SCRIPT_PROMPT, /【标签】/)
 
-console.log("All article prompts are registered; long-form rollback and the original short-video prompt remain intact")
+console.log("Article prompts passed: method-v1 avoids old full templates; historical, rollback and video prompts remain intact")

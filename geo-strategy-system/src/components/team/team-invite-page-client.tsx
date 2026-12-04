@@ -9,8 +9,8 @@ import {
   Loader2,
   LockKeyhole,
   ShieldCheck,
-  UsersRound,
 } from "lucide-react"
+import { ModuleBadge } from "@/components/ui/module-icon"
 import {
   TEAM_MODULES,
   hasTeamPermission,
@@ -92,7 +92,7 @@ export function TeamInvitePageClient({ token }: { token: string }) {
         <div className="h-1.5 bg-gradient-to-r from-[#1677FF] via-[#00C8FF] to-[#13C2C2]" />
         <div className="p-6 sm:p-8">
           <Image
-            src="/brand/shitu-lockup-transparent-v2.png"
+            src="/brand/shitu-lockup-transparent-v2.png" unoptimized
             alt="势途 GEO"
             width={150}
             height={45}
@@ -107,14 +107,14 @@ export function TeamInvitePageClient({ token }: { token: string }) {
           ) : error && !payload ? (
             <div className="py-16 text-center">
               <LockKeyhole className="mx-auto h-10 w-10 text-slate-300" />
-              <h1 className="mt-4 text-xl font-bold">邀请暂不可用</h1>
+              <h1 className="geo-display-title mt-4 text-xl font-bold">邀请暂不可用</h1>
               <p className="mt-2 text-sm text-slate-500">{error}</p>
               <Link href="/" className="mt-6 inline-flex h-10 items-center rounded-lg bg-[#1677FF] px-4 text-sm font-semibold text-white">返回首页</Link>
             </div>
           ) : accepted ? (
             <div className="py-12 text-center">
               <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-500" />
-              <h1 className="mt-4 text-2xl font-bold">已加入团队</h1>
+              <h1 className="geo-display-title mt-4 text-2xl font-bold">已加入团队</h1>
               <p className="mt-2 text-sm text-slate-500">共享客户与可用模块已经同步到您的账号。</p>
               <Link href="/account?tab=teams" className="mt-7 inline-flex h-11 items-center gap-2 rounded-lg bg-gradient-to-r from-[#1677FF] to-[#00AEEA] px-5 text-sm font-semibold text-white">
                 进入团队中心
@@ -124,12 +124,10 @@ export function TeamInvitePageClient({ token }: { token: string }) {
           ) : payload ? (
             <>
               <div className="mt-8 flex items-start gap-4">
-                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-[#EAF4FF] text-[#1677FF]">
-                  <UsersRound className="h-6 w-6" />
-                </span>
+                <ModuleBadge module="team" size="lg" />
                 <div>
                   <p className="text-xs font-semibold text-[#1677FF]">团队邀请</p>
-                  <h1 className="mt-1 text-2xl font-bold text-slate-950">{payload.team?.name || "势途 GEO 团队"}</h1>
+                  <h1 className="geo-display-title mt-1 text-2xl font-bold text-slate-950">{payload.team?.name || "势途 GEO 团队"}</h1>
                   <p className="mt-2 text-sm leading-6 text-slate-500">
                     以 {payload.invite.emailMasked} 登录后加入，角色为{teamRoleLabel(payload.invite.role)}。
                   </p>

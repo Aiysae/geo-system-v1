@@ -15,6 +15,7 @@ import {
 import { requireUserId } from "@/lib/with-credits"
 import { reanalyzePenetrationEntities } from "@/lib/penetration/reanalyze-result"
 import { historyRecordWithCurrentFigures } from "@/lib/penetration/history-view"
+import { penetrationOverviewResult } from "@/lib/penetration/recommendation-summary"
 import type { ModelKey } from "@/types"
 
 export const runtime = "nodejs"
@@ -98,9 +99,9 @@ export async function GET(
       authorized.scope.ownerUserId,
     )
     const record = view === "overview" || !viewerPolicy.canViewRawAnswers
-      ? { ...overview, result: overview.result && refreshed.result
-          ? { ...overview.result, aggregated: refreshed.result.aggregated }
-          : overview.result }
+      ? { ...overview, result: refreshed.result
+          ? penetrationOverviewResult(refreshed.result, viewerPolicy.canViewRawAnswers)
+          : undefined }
       : refreshed
     return NextResponse.json(record, {
       headers: { "Cache-Control": "private, no-store, max-age=0" },

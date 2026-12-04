@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { mock } from "node:test"
 import type {
   Client,
   ModelKey,
@@ -74,11 +75,12 @@ globalThis.fetch = async (_input, init) => {
 
 const { buildPenetrationBatchResult, replacePenetrationModelAnswers } = await import("../src/lib/penetration/result-merge")
 const { buildPenetrationModelStats, detectPenetrationModelAnomalies } = await import("../src/lib/penetration/model-diagnostics")
-const { createWorkspaceClient, listWorkspaceClients } = await import("../src/lib/workspace-store")
+const { createWorkspaceClient, listWorkspaceClients, mutateWorkspaceClientLatest } = await import("../src/lib/workspace-store")
 const {
   createPenetrationJob,
   decidePenetrationModelRerun,
   getPenetrationJob,
+  rerunMarkerMutation,
 } = await import("../src/lib/penetration/jobs")
 
 const brandArgs = { ourBrand: "测试品牌", brandAliases: [] as string[], competitors: [] as string[], subjectType: "brand" as const }
@@ -208,6 +210,11 @@ try {
   }
   await createWorkspaceClient(owner, client)
 
+  // An eleventh submission must not hide an older job from same-question conflict checks.
+  const markers = Array.from({ length: 11 }, (_, index) => `pjob_question_marker_${index}`)
+  const nextMarkers = rerunMarkerMutation({ ...client, penetrationRerunJobIds: markers.slice(0, 10) }, markers[10], true)
+  assert.deepEqual(nextMarkers.patch.penetrationRerunJobIds, markers)
+
   // Compare first: the report stays as it was until the user decides.
   await createPenetrationJob({ ...rerunRequest("pjob_rerun_compare", "compare"), baseResult: base })
   const compared = await waitForTerminal("pjob_rerun_compare")
@@ -272,7 +279,66 @@ try {
   saved = await workspacePenetration()
   assert.ok(!saved?.penetrationRerunJobIds?.includes("pjob_rerun_side_kimi"), "an undone re-run leaves the list")
 
-  console.log("Penetration single-model re-run, comparison, undo and anomaly contracts passed.")
+  // One question across both models, through the same persisted decision lifecycle.
+  await mutateWorkspaceClientLatest({ userId: owner, clientId: client.id, mutate: () => ({ patch: { penetration: base } }) })
+  const persistedBase = (await workspacePenetration())!.penetration!
+  const questionRequest = (id: string, mode: "compare" | "overwrite", question = questions[0]) => {
+    const original = rerunRequest(id, mode)
+    return { ...original, baseResult: base, request: { ...original.request,
+      operation: "question_rerun" as const, questions: [question],
+      models: ["doubao", "kimi"] as ModelKey[], selectedModels: ["doubao", "kimi"] as ModelKey[],
+    } }
+  }
+  await createPenetrationJob(questionRequest("pjob_question_second", "compare", questions[1]))
+  await createPenetrationJob(questionRequest("pjob_question_compare", "compare"))
+  await waitForTerminal("pjob_question_second")
+  const questionCompared = await waitForTerminal("pjob_question_compare")
+  assert.equal(questionCompared.totalSlots, 2, "one question × two models, not the full report")
+  assert.equal(questionCompared.modelRerun?.question, questions[0])
+  assert.deepEqual(questionCompared.modelRerun?.models, ["doubao", "kimi"])
+  assert.equal(questionCompared.modelRerun?.decision, "pending")
+  assert.equal(questionCompared.modelRerun?.before?.question?.answers, 2)
+  assert.equal(questionCompared.modelRerun?.after?.question?.answers, 2)
+  assert.deepEqual((await workspacePenetration())?.penetration, persistedBase, "compare leaves every original answer intact")
+  // Adopt the two questions in reverse submission order at the same wall-clock millisecond.
+  mock.timers.enable({ apis: ["Date"], now: Date.now() })
+  try {
+    const questionApplied = await decidePenetrationModelRerun("pjob_question_compare", owner, "apply")
+    for (const model of ["doubao", "kimi"] as ModelKey[]) {
+      assert.equal(questionApplied.penetration?.byModel[model]?.[0]?.mentionedBrands[0], "新品牌")
+      assert.deepEqual(questionApplied.penetration?.byModel[model]?.[1], base.byModel[model]?.[1], "every other question stays byte-for-byte unchanged")
+    }
+    assert.equal(questionApplied.penetration?.aggregated.totalSlots, 4, "replacement does not append duplicate answers")
+    assert.equal(questionApplied.penetration?.modelReruns?.filter(record => record.question === questions[0]).length, 2)
+    const afterFirst = (await workspacePenetration())?.penetration
+    const bothQuestions = await decidePenetrationModelRerun("pjob_question_second", owner, "apply")
+    assert.ok(bothQuestions.penetration!.generatedAt > questionApplied.penetration!.generatedAt)
+    for (const model of ["doubao", "kimi"] as ModelKey[]) {
+      assert.deepEqual(bothQuestions.penetration?.byModel[model]?.map(entry => entry.mentionedBrands[0]), ["新品牌", "新品牌"])
+    }
+    await assert.rejects(decidePenetrationModelRerun("pjob_question_compare", owner, "undo"), /报告又更新过/)
+    await decidePenetrationModelRerun("pjob_question_second", owner, "undo")
+    assert.deepEqual((await workspacePenetration())?.penetration, afterFirst, "undoing the latest preserves the other question")
+  } finally {
+    mock.timers.reset()
+  }
+  await decidePenetrationModelRerun("pjob_question_compare", owner, "undo")
+  assert.deepEqual((await workspacePenetration())?.penetration, persistedBase)
+
+  await createPenetrationJob(questionRequest("pjob_question_discard", "compare"))
+  await waitForTerminal("pjob_question_discard")
+  await decidePenetrationModelRerun("pjob_question_discard", owner, "discard")
+  assert.deepEqual((await workspacePenetration())?.penetration, persistedBase)
+
+  await createPenetrationJob(questionRequest("pjob_question_overwrite", "overwrite"))
+  const questionOverwritten = await waitForTerminal("pjob_question_overwrite")
+  assert.equal(questionOverwritten.modelRerun?.decision, "applied")
+  assert.equal(questionOverwritten.result?.byModel.doubao?.[0]?.mentionedBrands[0], "新品牌")
+  assert.deepEqual(questionOverwritten.result?.byModel.kimi?.[1], base.byModel.kimi?.[1])
+  await decidePenetrationModelRerun("pjob_question_overwrite", owner, "undo")
+  assert.deepEqual((await workspacePenetration())?.penetration, persistedBase)
+
+  console.log("Penetration model/question re-run, comparison, overwrite, discard, undo and anomaly contracts passed.")
 } finally {
   globalThis.fetch = originalFetch
   fs.rmSync(tempDir, { recursive: true, force: true })

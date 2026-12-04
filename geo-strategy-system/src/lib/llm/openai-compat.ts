@@ -103,6 +103,8 @@ export interface ChatArgs {
   runtimeOverride?: ChatRuntimeOverride
   /** Server-selected auditable search account used by dual-provider adapters. */
   searchRuntimeOverride?: ChatRuntimeOverride
+  /** Question-detection route only; native capability probes leave this unset. */
+  penetrationSearchProvider?: "deepseek"
   /**
    * Where the simulated asker is, sent as search metadata (never prompt text)
    * by providers whose apps localize answers the same way.

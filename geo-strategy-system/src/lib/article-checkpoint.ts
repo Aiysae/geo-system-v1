@@ -3,10 +3,23 @@ import "server-only"
 import { AsyncLocalStorage } from "node:async_hooks"
 import type { ArticleContentPlan, ArticleSemanticQualityReport } from "@/lib/article-content-pipeline"
 import type { ArticleWebContextResult } from "@/lib/article-web-context"
-import type { ArticleModelProviderKey } from "@/types"
+import type { CompiledGeoMethodology } from "@/lib/geo-methodology/compiler"
+import type { ArticleModelProviderKey, ArticlePromptKey } from "@/types"
 
 // Only the worker supplies this context; public request bodies cannot inject drafts.
 export interface ArticleCheckpoint {
+  /** Private, immutable inputs and compiled rules for this execution. */
+  inputSnapshot?: {
+    promptExecution?: "source-v1"
+    promptKey: ArticlePromptKey
+    input: Record<string, unknown>
+    methodology: CompiledGeoMethodology
+    systemPrompt: string
+    taskDossier: string
+    temperature: number
+    maxTokens: number
+  }
+  webContextCollected?: boolean
   draft: string
   repairedDraft?: string
   modelProvider: ArticleModelProviderKey

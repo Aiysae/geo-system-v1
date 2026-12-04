@@ -13,6 +13,7 @@ import type {
 } from "@/types/geo-methodology"
 import type { AnalysisSubjectType } from "@/types"
 import type { ExtractedItem, ExtractedProfile } from "@/types/geo-strategy"
+import { normalizeAudiencePersonas } from "@/lib/audience-personas"
 
 const ASSET_KINDS = new Set<GeoKnowledgeAssetKind>([
   "identity",
@@ -239,6 +240,7 @@ export function emptyClientKnowledgeBase(args: {
     products: [],
     services: [],
     audiences: [],
+    audiencePersonas: [],
     regions: [],
     boundaries: [],
     entities: subjectName ? [{
@@ -307,6 +309,12 @@ export function normalizeClientKnowledgeBase(
   const urlSourceIds = new Map(
     [...sourceMap.values()].filter(source => source.url).map(source => [source.url as string, source.id]),
   )
+  const uniqueFileId = new Map<string, string | null>()
+  for (const source of sourceMap.values()) {
+    if (source.kind === "userFile" && source.fileName) {
+      uniqueFileId.set(source.fileName, uniqueFileId.has(source.fileName) ? null : source.id)
+    }
+  }
   const assetIds = new Set(assets.map(asset => asset.id))
   const claims = Array.isArray(input.claims)
     ? input.claims
@@ -318,6 +326,10 @@ export function normalizeClientKnowledgeBase(
   const claimMap = new Map(claims.map(claim => [claim.assetId || claim.normalizedKey, claim]))
   for (const asset of assets) {
     const existing = claimMap.get(asset.id)
+    const storedSourceIds = (existing?.sourceIds || []).filter(id => sourceMap.has(id) && !sourceMap.get(id)?.url)
+    // Older imports lost the file ID on normalization but retained the name.
+    const oldFileId = asset.importJobId && asset.sourceFileName ? uniqueFileId.get(asset.sourceFileName) : null
+    if (oldFileId && !storedSourceIds.some(id => sourceMap.get(id)?.kind === "userFile")) storedSourceIds.push(oldFileId)
     const claim: GeoKnowledgeClaim = {
       ...existing,
       id: existing?.id || stableId("claim", `${asset.id}:${asset.content}`),
@@ -328,7 +340,9 @@ export function normalizeClientKnowledgeBase(
       normalizedKey: normalizedClaimKey(asset.content || asset.title),
       evidenceLevel: asset.evidenceLevel,
       status: asset.status,
-      sourceIds: asset.sourceUrls.map(url => urlSourceIds.get(url)).filter((id): id is string => Boolean(id)),
+      sourceIds: [...new Set([...storedSourceIds,
+        ...asset.sourceUrls.map(url => urlSourceIds.get(url)).filter((id): id is string => Boolean(id)),
+      ])],
       tags: asset.tags,
       updatedAt: asset.updatedAt,
     }
@@ -364,6 +378,7 @@ export function normalizeClientKnowledgeBase(
     products: list(input.products, 200, 1_000),
     services: list(input.services, 200, 1_000),
     audiences: list(input.audiences, 100, 500),
+    audiencePersonas: normalizeAudiencePersonas(input.audiencePersonas),
     regions: list(input.regions, 100, 300),
     boundaries: list(input.boundaries, 200, 1_000),
     entities,
@@ -457,7 +472,7 @@ export function mergeExtractedProfileIntoKnowledgeBase(args: {
       status: sourceUrls.length > 0 ? "sourceLinked" : "provided",
       sourceUrls,
       tags: list(source.tags, 30, 120),
-      subjectName: args.subjectName,
+      subjectName: clean(source.subject_name, 200) || args.subjectName,
       occurredAt: clean(source.occurred_at, 80) || undefined,
       sourceFileName: clean(source.source_file, 300) || undefined,
       sourceLocator: clean(source.source_locator, 300) || undefined,
@@ -593,7 +608,7 @@ function normalizedSubject(value: string): string {
   return value.normalize("NFKC").toLocaleLowerCase("zh-CN").replace(/[^\u4e00-\u9fa5a-z0-9]+/gi, "")
 }
 
-function belongsToKnowledgeSubject(
+export function belongsToKnowledgeSubject(
   asset: GeoKnowledgeAsset,
   knowledgeBase: ClientKnowledgeBase,
 ): boolean {

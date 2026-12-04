@@ -8,7 +8,9 @@ import {
   getPenetrationHistoryViewerPolicy,
   requirePenetrationHistoryAccess,
 } from "@/lib/penetration/history-access"
-import { getPenetrationHistoryOverviewRecord } from "@/lib/penetration/history-store"
+import { getPenetrationHistoryRecord } from "@/lib/penetration/history-store"
+import { historyRecordWithCurrentFigures } from "@/lib/penetration/history-view"
+import { penetrationOverviewResult } from "@/lib/penetration/recommendation-summary"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 0
@@ -56,7 +58,7 @@ export default async function PenetrationResultPage({
     notFound()
   }
   if (!authorized) notFound()
-  const record = await getPenetrationHistoryOverviewRecord(
+  const record = await getPenetrationHistoryRecord(
     authorized.scope.ownerUserId,
     historyId,
   )
@@ -67,6 +69,7 @@ export default async function PenetrationResultPage({
     record,
   })
   if (!viewerPolicy.visible) notFound()
+  const refreshed = await historyRecordWithCurrentFigures(record, record.result?.byModel ?? {}, authorized.scope.ownerUserId)
 
   const returnDate = shanghaiDate(record.completedAt || record.createdAt)
   const returnParams = new URLSearchParams({
@@ -100,7 +103,9 @@ export default async function PenetrationResultPage({
         </div>
       </header>
       <PenetrationHistoryDetail
-        record={record}
+        record={{ ...refreshed, result: refreshed.result
+          ? penetrationOverviewResult(refreshed.result, viewerPolicy.canViewRawAnswers)
+          : undefined }}
         showRawAnswers={viewerPolicy.canViewRawAnswers}
       />
     </main>

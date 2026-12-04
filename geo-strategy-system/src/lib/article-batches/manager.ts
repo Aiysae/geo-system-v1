@@ -58,11 +58,17 @@ import {
   type StoredArticleBatchItem,
 } from "@/lib/article-batches/store"
 import { recordArticleGenerationAttribution } from "@/lib/geo-methodology/attribution"
+import { jobPayloadHash } from "@/lib/job-request-idempotency"
 import {
   ensureTimelyArticleMarkdown,
   isDirectRecommendationQuestion,
 } from "@/lib/article-question-selection"
 import { isBrandVideoScriptPrompt } from "@/lib/article-video-script"
+import { resolveArticleOutputKind } from "@/lib/content-output"
+import { normalizeArticleMethodologySelection } from "@/lib/geo-methodology/compiler"
+import { resolveArticleMethodKey, resolveArticlePromptKey } from "@/lib/geo-methodology/registry"
+import { getArticlePromptOption } from "@/lib/article-prompt-meta"
+import { getLaohuMethodDefinition } from "@/lib/geo-methodology/laohu-methods"
 import type {
   ArticleGenerationConnectivity,
   ArticleGenerationLineage,
@@ -91,6 +97,9 @@ export type ArticleBatchExecutionContext = {
   runtimeUserId?: string
   workspaceOwnerUserId?: string
   teamId?: string
+  inputDigest?: string
+  /** Internal workflow can request one article; the public batch API retains its minimum. */
+  allowSingle?: boolean
 }
 
 export type CreateArticleBatchResult =
@@ -149,13 +158,21 @@ async function responseMessage(response: Response): Promise<string> {
 
 function itemJobPayload(batch: StoredArticleBatch, item: StoredArticleBatchItem, retry = false) {
   const videoScript = isBrandVideoScriptPrompt(item.promptKey || batch.basePayload.promptKey)
+  const baseMethodology = record(batch.basePayload.methodology)
+  const methodKey = baseMethodology.mode === "manual" && baseMethodology.methodKey
+    ? baseMethodology.methodKey
+    : item.methodKey || (baseMethodology.routingVersion !== "method-v1" ? item.methodologyCandidates?.[0] : undefined)
   return {
     ...batch.basePayload,
     clientId: batch.clientId,
     articleBatchId: batch.id,
-    questionId: item.questionId,
+    questionId: item.materialId || item.questionId,
     promptKey: item.promptKey || batch.basePayload.promptKey,
+    outputKind: item.outputKind || batch.basePayload.outputKind,
     coreQuestion: item.topic,
+    keywords: batch.topicMode === "questions" || batch.topicMode === "strategy"
+      ? item.keyword || ""
+      : batch.basePayload.keywords,
     advantages: batch.topicMode === "questions" || batch.topicMode === "strategy"
       ? item.matchedAdvantage || ""
       : item.matchedAdvantage ?? batch.basePayload.advantages,
@@ -166,12 +183,10 @@ function itemJobPayload(batch: StoredArticleBatch, item: StoredArticleBatchItem,
     questionContentAngle: item.contentAngle || "",
     knowledgeAssetIds: item.knowledgeAssetIds || [],
     methodology: {
-      ...record(batch.basePayload.methodology),
-      mode: item.methodologyCandidates?.length
-        ? "manual"
-        : record(batch.basePayload.methodology).mode || "auto",
-      methodKey: item.methodologyCandidates?.[0]
-        || record(batch.basePayload.methodology).methodKey,
+      ...baseMethodology,
+      routingVersion: item.methodKey ? "method-v1" : baseMethodology.routingVersion,
+      mode: methodKey ? "manual" : baseMethodology.mode || "auto",
+      methodKey,
       targetPlatform: item.targetPlatform
         || record(batch.basePayload.methodology).targetPlatform
         || "auto",
@@ -525,30 +540,72 @@ export async function createArticleBatch(
   context: ArticleBatchExecutionContext,
 ): Promise<CreateArticleBatchResult> {
   const ownerUserId = context.actorUserId
+  const inputDigest = context.inputDigest || jobPayloadHash(input)
+  function reuse(batch: StoredArticleBatch): CreateArticleBatchResult {
+    if (batch.clientId !== input.clientId || batch.teamId !== context.teamId ||
+      (batch.workspaceOwnerUserId || ownerUserId) !== (context.workspaceOwnerUserId || ownerUserId) ||
+      (batch.inputDigest && batch.inputDigest !== inputDigest)) {
+      return { ok: false, response: Response.json({ error: "该请求编号已用于其他品牌或批次内容" }, { status: 409 }) }
+    }
+    scheduleArticleBatchMonitor(batch.id)
+    return { ok: true, batch: toPublicArticleBatch(batch), reused: true }
+  }
   const existing = await findStoredArticleBatchByRequest(ownerUserId, input.requestId)
-  if (existing) {
-    scheduleArticleBatchMonitor(existing.id)
-    return { ok: true, batch: toPublicArticleBatch(existing), reused: true }
+  if (existing) return reuse(existing)
+  if (input.basePayload.audiencePersonaId && !input.basePayload.audience.trim()) {
+    return { ok: false, response: Response.json({ error: "所选用户画像无效，请重新选择已确认的画像" }, { status: 400 }) }
   }
 
   try {
+    const outputKind = resolveArticleOutputKind(input.basePayload.promptKey, input.basePayload.outputKind)
     const selection = await prepareArticleModelSelection(input.basePayload.modelProvider, input.basePayload.model)
-    input = { ...input, basePayload: { ...input.basePayload, ...selection } }
+    input = { ...input, basePayload: { ...input.basePayload, ...selection, outputKind } }
   } catch (error) {
     return { ok: false, response: Response.json({ error: safeError(error) }, { status: 400 }) }
   }
 
   const planned = planArticleBatch({
     count: input.count,
+    allowSingle: context.allowSingle,
     topicMode: input.topicMode,
     coreQuestion: input.basePayload.coreQuestion,
     keywords: input.basePayload.keywords,
     customTopics: input.customTopics,
     questionTasks: input.questionTasks,
     promptKey: input.basePayload.promptKey,
+  }).map(plan => {
+    const selection = normalizeArticleMethodologySelection(input.basePayload.methodology)
+    if (selection.routingVersion !== "method-v1") return plan
+    if (selection.mode !== "manual" && plan.methodKey) {
+      selection.mode = "manual"
+      selection.methodKey = plan.methodKey
+    }
+    const routing = {
+      promptKey: plan.promptKey || input.basePayload.promptKey,
+      selection,
+      coreQuestion: plan.topic,
+      questionCategory: plan.category,
+      questionIntent: plan.intent,
+      primarySubject: input.basePayload.brandName || input.basePayload.clientName,
+    }
+    const promptKey = resolveArticlePromptKey(routing)
+    const methodKey = resolveArticleMethodKey(routing)
+    const outputKind = resolveArticleOutputKind(promptKey, input.basePayload.outputKind)
+    return {
+      ...plan,
+      promptKey,
+      promptTitle: outputKind === "article" && promptKey !== "rewrite"
+        ? getLaohuMethodDefinition(methodKey).title
+        : getArticlePromptOption(promptKey)?.title,
+      methodKey,
+      outputKind,
+    }
   })
   const batchId = `abatch_${randomUUID().replace(/-/g, "")}`
   const videoScriptBatch = isBrandVideoScriptPrompt(input.basePayload.promptKey)
+  const methodBatch = input.basePayload.methodology?.routingVersion === "method-v1"
+    && input.basePayload.outputKind === "article" && input.basePayload.promptKey !== "rewrite"
+  const methodTitles = [...new Set(planned.map(item => item.promptTitle).filter(Boolean))]
   const items: StoredArticleBatchItem[] = planned.map(plan => ({
     id: `aitem_${randomUUID().replace(/-/g, "")}`,
     position: plan.position,
@@ -566,6 +623,8 @@ export async function createArticleBatch(
     matchedAdvantage: plan.matchedAdvantage,
     subIntent: plan.subIntent,
     queryStyle: plan.queryStyle,
+    methodKey: plan.methodKey,
+    outputKind: plan.outputKind || input.basePayload.outputKind,
     methodologyCandidates: plan.methodologyCandidates,
     platformCandidates: plan.platformCandidates,
     targetPlatform: plan.targetPlatform,
@@ -600,8 +659,11 @@ export async function createArticleBatch(
     teamId: context.teamId,
     clientId: input.clientId,
     requestId: input.requestId,
+    inputDigest,
     promptKey: input.basePayload.promptKey,
-    promptTitle: input.topicMode === "strategy"
+    promptTitle: methodBatch
+      ? methodTitles.length === 1 ? methodTitles[0]! : "多方向文章"
+      : input.topicMode === "strategy"
       ? videoScriptBatch ? "关键词策略自动视频文案" : "关键词策略自动成文"
       : input.promptTitle,
     modelProvider: input.basePayload.modelProvider,
@@ -618,7 +680,7 @@ export async function createArticleBatch(
     await saveStoredArticleBatch(stored)
   } catch (error) {
     const raced = await findStoredArticleBatchByRequest(ownerUserId, input.requestId)
-    if (raced) return { ok: true, batch: toPublicArticleBatch(raced), reused: true }
+    if (raced) return reuse(raced)
     throw error
   }
 

@@ -42,7 +42,7 @@ export function WorkspaceFrame({
         <div className="relative z-10">
           {header}
           {children}
-          <SiteFooter />
+          <SiteFooter showHelp={false} />
         </div>
       </main>
       {overlays}

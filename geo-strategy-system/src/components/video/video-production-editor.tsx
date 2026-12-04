@@ -1,6 +1,8 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { ModelIdentity } from "@/components/model-identity"
+import { PlatformIdentity } from "@/components/platform-identity"
+import { useState } from "react"
 import {
   ArrowLeft,
   Check,
@@ -221,13 +223,8 @@ export default function VideoProductionEditor({
   const dirty = JSON.stringify(draft) !== savedSignature
   const coverUrl = videoAssetUrl(item.id, item.cover)
 
-  const settingsSummary = useMemo(() => [
-    videoTypeLabel(item),
-    ARTICLE_VIDEO_PLATFORM_OPTIONS.find(option => option.value === item.settings.platform)?.label,
-    `约 ${script.estimatedSeconds} 秒`,
-    isSlides ? VIDEO_VISUAL_STYLES.find(style => style.value === item.settings.style)?.label : "",
-    item.modelLabel,
-  ].filter(Boolean).join(" · "), [isSlides, item, script.estimatedSeconds])
+  const platformLabel = ARTICLE_VIDEO_PLATFORM_OPTIONS.find(option => option.value === item.settings.platform)?.label
+  const styleLabel = isSlides && VIDEO_VISUAL_STYLES.find(style => style.value === item.settings.style)?.label
 
   const updateSegment = (id: string, patch: Partial<SegmentDraft>) => {
     setDraft(current => ({
@@ -334,8 +331,12 @@ export default function VideoProductionEditor({
             返回列表
           </Button>
           <div className="min-w-0">
-            <div className="truncate text-sm font-semibold text-slate-800">{item.question}</div>
-            <div className="mt-0.5 truncate text-[11px] text-slate-500">{settingsSummary}</div>
+            <div className="break-words text-base font-semibold text-slate-900">{item.question}</div>
+            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+              <PlatformIdentity platform={item.settings.platform} label={platformLabel} size="xs" />
+              <span>{videoTypeLabel(item)} · 约 {script.estimatedSeconds} 秒{styleLabel && ` · ${styleLabel}`}</span>
+              {item.modelLabel && <ModelIdentity model={item.settings.model || item.modelLabel} provider={item.settings.modelProvider} label={item.modelLabel} />}
+            </div>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">

@@ -1,5 +1,7 @@
 "use client"
 
+import { ModelIdentity } from "@/components/model-identity"
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import ReactMarkdown from "react-markdown"
@@ -24,16 +26,21 @@ import {
 } from "lucide-react"
 import ArticleMediaDialog from "@/components/article/article-media-dialog"
 import ArticleDistributionButton from "@/components/article/article-distribution-button"
+import ArticleToImageTextButton from "@/components/article/article-to-image-text-button"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { apiFetch, readApiJson } from "@/lib/api-fetch"
 import { resolveArticleBatchQuestionTasks } from "@/lib/article-batch-question-tasks"
+import { planArticleBatch } from "@/lib/article-batches/planning"
+import { resolveArticlePromptKey } from "@/lib/geo-methodology/registry"
+import { ARTICLE_PROMPT_PRICE_KEYS, estimateFeatureCredits } from "@/lib/pricing"
 import {
   articleQuestionSelectionLabel,
   isDirectRecommendationQuestionType,
 } from "@/lib/article-question-selection"
 import { createBackgroundRequestId } from "@/lib/background-job-client"
+import { parseWorkspaceNavigation, WORKSPACE_NAVIGATION_EVENT } from "@/lib/workspace-navigation"
 import { resolveQuestionAdvantage } from "@/lib/geo-strategy/question-advantages"
 import { classifyQuestionMethodology } from "@/lib/geo-strategy/question-methodology"
 import { toUserFacingError } from "@/lib/user-facing-errors"
@@ -47,6 +54,8 @@ import type {
   ArticleBatchRecord,
   ArticleBatchTopicMode,
   ArticleGenerationQualityAudit,
+  ArticleMethodologySelection,
+  ArticlePromptKey,
   ArticleQuestionMaterial,
 } from "@/types"
 import type { QuestionItem } from "@/types/geo-strategy"
@@ -67,6 +76,7 @@ interface BatchListResponse {
 }
 
 interface BatchArticleDetail {
+  audiencePersonaId?: string
   id: string
   title?: string
   topic: string
@@ -84,6 +94,13 @@ interface BatchArticleDetail {
 
 const TERMINAL_BATCH = new Set(["succeeded", "partial", "failed", "cancelled"])
 type ArticleBatchResultFilter = "all" | "passed" | "direct" | "review" | "failed"
+
+function requestedBatchId(clientId: string, url?: string): string {
+  if (!url && typeof window === "undefined") return ""
+  const target = parseWorkspaceNavigation(url || window.location.href)
+  return target.module === "article" && target.view === "batch"
+    && target.clientId === clientId ? target.jobId || "" : ""
+}
 
 function statusLabel(item: ArticleBatchItemRecord): string {
   if (item.status === "queued") return "排队中"
@@ -140,7 +157,7 @@ function startBlockReason(args: {
   providedTopicCount: number
 }): string {
   if (args.count < 2 || args.count > 50) return "生成数量需要在 2 到 50 篇之间"
-  if (!args.coreQuestion.trim()) return "请先填写“核心搜索问题 / 内容主题”"
+  if (args.topicMode !== "questions" && !args.coreQuestion.trim()) return "请先填写“文章主题 / 用户问题”"
   if (args.topicMode !== "auto" && args.providedTopicCount < args.count) {
     return `当前只填写了 ${args.providedTopicCount} 个主题，请补足到 ${args.count} 个`
   }
@@ -163,7 +180,7 @@ export default function ArticleBatchWorkspace({
   const [preferredQuestionTasks, setPreferredQuestionTasks] = useState<ArticleBatchQuestionTask[]>([])
   const [similarityRetry, setSimilarityRetry] = useState(true)
   const [batches, setBatches] = useState<ArticleBatchRecord[]>([])
-  const [selectedBatchId, setSelectedBatchId] = useState("")
+  const [selectedBatchId, setSelectedBatchId] = useState(() => requestedBatchId(clientId))
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [acting, setActing] = useState(false)
@@ -226,6 +243,23 @@ export default function ArticleBatchWorkspace({
     return () => window.clearTimeout(timer)
   }, [loadBatches])
 
+  useEffect(() => {
+    const selectRequested = (url?: string) => {
+      const id = requestedBatchId(clientId, url)
+      if (!id) return
+      setSelectedBatchId(id)
+      void loadBatches(true)
+    }
+    const navigate = (event: Event) => selectRequested((event as CustomEvent<{ url?: string }>).detail?.url)
+    const pop = () => selectRequested()
+    window.addEventListener(WORKSPACE_NAVIGATION_EVENT, navigate)
+    window.addEventListener("popstate", pop)
+    return () => {
+      window.removeEventListener(WORKSPACE_NAVIGATION_EVENT, navigate)
+      window.removeEventListener("popstate", pop)
+    }
+  }, [clientId, loadBatches])
+
   const hasActiveBatch = batches.some(batch => !TERMINAL_BATCH.has(batch.status))
   useEffect(() => {
     if (!hasActiveBatch) return
@@ -285,7 +319,6 @@ export default function ArticleBatchWorkspace({
     ? previewDetail.mediaMarkdown
     : previewDetail?.markdown
   const providedTopicCount = topicLines(customTopics)
-  const totalCredits = Math.max(0, perArticleCredits) * count
   const blockedReason = startBlockReason({
     count,
     coreQuestion: String(basePayload.coreQuestion || ""),
@@ -365,6 +398,35 @@ export default function ArticleBatchWorkspace({
       availableTasks: availableQuestionTasks,
       preferredTasks: preferredQuestionTasks,
     })
+  }
+
+  let totalCredits: number | null = Math.max(0, perArticleCredits) * count
+  const methodology = basePayload.methodology as ArticleMethodologySelection | undefined
+  if (methodology?.routingVersion === "method-v1") {
+    try {
+      const plannedItems = planArticleBatch({
+        count,
+        topicMode,
+        coreQuestion: String(basePayload.coreQuestion || ""),
+        keywords: String(basePayload.keywords || ""),
+        customTopics,
+        questionTasks: questionTasksForRequest(),
+        promptKey: String(basePayload.promptKey || "thirdPartyObservation"),
+      })
+      totalCredits = plannedItems.reduce((total, item) => {
+        const promptKey = resolveArticlePromptKey({
+          promptKey: basePayload.promptKey as ArticlePromptKey,
+          selection: methodology,
+          coreQuestion: item.topic,
+          questionCategory: item.category,
+          questionIntent: item.intent,
+          primarySubject: String(basePayload.brandName || basePayload.clientName || ""),
+        })
+        return total + estimateFeatureCredits(ARTICLE_PROMPT_PRICE_KEYS[promptKey])
+      }, 0)
+    } catch {
+      totalCredits = null
+    }
   }
 
   async function startBatch() {
@@ -606,9 +668,9 @@ export default function ArticleBatchWorkspace({
 
         <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div className="text-[11px] text-slate-500">
-            当前创作类型：<span className="font-medium text-slate-700">{promptTitle}</span>
+            {videoScriptBatch || basePayload.promptKey === "shortVideoScript" ? "内容形式" : "文章方向"}：<span className="font-medium text-slate-700">{promptTitle}</span>
             <span className="mx-1.5 text-slate-300">·</span>
-            预计 <span className="font-semibold text-[#0958D9]">{totalCredits} 积分</span>
+            {totalCredits === null ? "补齐主题后显示预计积分" : <>预计 <span className="font-semibold text-[#0958D9]">{totalCredits} 积分</span></>}
           </div>
           <Button
             type="button"
@@ -632,6 +694,7 @@ export default function ArticleBatchWorkspace({
         {batches.length > 0 && (
           <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <select
+              aria-label="查看文章批次"
               value={selectedBatch?.id || ""}
               onChange={event => setSelectedBatchId(event.target.value)}
               className="h-9 min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700 outline-none focus:border-[#1677FF]"
@@ -645,7 +708,7 @@ export default function ArticleBatchWorkspace({
             </select>
             {selectedBatch && (
               <p className="break-all text-xs text-slate-500">
-                批次型号：{selectedBatch.model || "创建时未固定型号"}；重试沿用本批次设置。
+                批次型号：{selectedBatch.model ? <ModelIdentity model={selectedBatch.model} provider={selectedBatch.modelProvider} /> : "创建时未固定型号"}。重试沿用本批次设置。
               </p>
             )}
             {selectedBatch && (
@@ -1076,6 +1139,7 @@ export default function ArticleBatchWorkspace({
                   ? "请重点核对事实、品牌信息和发布适配性"
                   : `${selectedBatchVideoScript ? "视频文案" : "文章"}已通过当前质量规则`}
               </span>
+              {previewMarkdown && !selectedBatchVideoScript && <ArticleToImageTextButton clientId={clientId} articleId={previewItem.id} audiencePersonaId={previewDetail?.audiencePersonaId} title={previewDetail?.title || previewItem.title || previewItem.topic} markdown={previewMarkdown} />}
               {previewBatchId && previewItem.hasDraft && !selectedBatchVideoScript && <ArticleDistributionButton request={{ kind: "batch", batchId: previewBatchId, itemIds: [previewItem.id], variant: previewVariant }}>将当前版本加入分发台</ArticleDistributionButton>}
               {previewBatchId && previewItem.hasDraft && (
                 <a

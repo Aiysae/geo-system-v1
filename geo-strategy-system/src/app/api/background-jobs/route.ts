@@ -23,6 +23,9 @@ export async function POST(req: NextRequest) {
     if (!isBackgroundJobKind(kind)) {
       return NextResponse.json({ error: "后台任务类型无效" }, { status: 400 })
     }
+    if (kind === "imageTextGeneration" || kind === "imageTextImage") {
+      return NextResponse.json({ error: "请从图文创作入口创建任务" }, { status: 400 })
+    }
     if (!clientId || clientId.length > 200) {
       return NextResponse.json({ error: "客户标识缺失，请刷新页面后重试" }, { status: 400 })
     }

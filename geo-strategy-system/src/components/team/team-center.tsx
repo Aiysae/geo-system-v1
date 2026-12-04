@@ -47,6 +47,7 @@ import {
   type TeamRole,
 } from "@/lib/team-permissions"
 import { cn } from "@/lib/utils"
+import { ModuleIcon } from "@/components/ui/module-icon"
 import type { MembershipSnapshot } from "@/types"
 import type {
   TeamAuditRecord,
@@ -279,10 +280,10 @@ export function TeamCenter({
         <div className="flex flex-col gap-4 bg-[linear-gradient(115deg,#001D66_0%,#0958D9_56%,#00AEEA_100%)] px-5 py-5 text-white sm:flex-row sm:items-center sm:justify-between">
           <div>
             <div className="flex items-center gap-2 text-xs font-semibold text-cyan-100">
-              <UsersRound className="h-4 w-4" />
+              <ModuleIcon module="team" className="h-4 w-4" />
               团队协作空间
             </div>
-            <h2 className="mt-2 text-xl font-bold">客户共享与模块级权限</h2>
+            <h2 className="geo-display-title mt-2 text-xl font-bold">客户共享与模块级权限</h2>
             <p className="mt-1 text-xs leading-5 text-cyan-50/75">每位成员只看到被开放的客户，并只能执行被授予的模块操作。</p>
           </div>
           <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg bg-white/20 ring-1 ring-white/25">
@@ -445,7 +446,7 @@ function LockedPanel({
   return (
     <section className="rounded-lg border border-[#D8E7F7] bg-white p-6 shadow-sm sm:p-8">
       <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-[#EAF4FF] text-[#1677FF]"><Icon className="h-6 w-6" /></div>
-      <h2 className="mt-5 text-xl font-bold text-slate-950">{title}</h2>
+      <h2 className="geo-display-title mt-5 text-xl font-bold text-slate-950">{title}</h2>
       <p className="mt-2 max-w-2xl text-sm leading-7 text-slate-500">{detail}</p>
       {children}
     </section>

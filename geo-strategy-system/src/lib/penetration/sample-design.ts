@@ -452,7 +452,7 @@ export function buildPenetrationCategoryQuotas(
   })
 }
 
-function normalizedSourceUrl(rawUrl: string): string | null {
+export function normalizedSourceUrl(rawUrl: string): string | null {
   try {
     const parsed = new URL(rawUrl)
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null

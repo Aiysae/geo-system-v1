@@ -6,6 +6,7 @@ import {
   requireAgentAuth,
 } from "@/lib/agent/api"
 import { loadAgentTaskResult } from "@/lib/agent/task-result"
+import { authorizeAgentWorkflowTask } from "@/lib/agent/workflow-actions"
 import { agentTaskScope, hasAgentScope } from "@/lib/agent/scopes"
 import {
   getTaskCenterCancellationTarget,
@@ -40,7 +41,8 @@ export async function GET(
         status: 403,
       })
     }
-    const result = await loadAgentTaskResult(target)
+    await authorizeAgentWorkflowTask(auth, target)
+    const result = await loadAgentTaskResult(target, auth.userId)
     if (!result) {
       throw new AgentApiError({
         code: "RESULT_NOT_READY",

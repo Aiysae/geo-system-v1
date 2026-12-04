@@ -74,14 +74,6 @@ function scoreAdvantage(question: Partial<QuestionItem>, advantage: string): num
   return score
 }
 
-function hashText(value: string): number {
-  let hash = 0
-  for (let index = 0; index < value.length; index++) {
-    hash = (hash * 31 + value.charCodeAt(index)) >>> 0
-  }
-  return hash
-}
-
 export function extractQuestionAdvantages(strategy?: Pick<GeoStrategyPlan, "profile"> | null): string[] {
   return uniqueStrings(strategy?.profile?.advantages || [])
 }
@@ -90,15 +82,10 @@ export function resolveQuestionAdvantage(
   question: Partial<QuestionItem>,
   advantages: string[],
 ): string {
+  const existing = cleanText(question.matched_advantage)
+  if (existing) return existing
   const available = uniqueStrings(advantages)
   if (available.length === 0) return ""
-
-  const existing = cleanText(question.matched_advantage)
-  if (existing) {
-    const existingKey = normalizeKey(existing)
-    const exact = available.find(item => normalizeKey(item) === existingKey)
-    if (exact) return exact
-  }
 
   let best = ""
   let bestScore = -1
@@ -110,9 +97,7 @@ export function resolveQuestionAdvantage(
     }
   }
 
-  if (bestScore > 0) return best
-  const fallbackIndex = hashText(textParts(question)) % available.length
-  return available[fallbackIndex] || available[0] || ""
+  return bestScore > 0 ? best : ""
 }
 
 export function attachQuestionAdvantages<T extends Partial<QuestionItem>>(

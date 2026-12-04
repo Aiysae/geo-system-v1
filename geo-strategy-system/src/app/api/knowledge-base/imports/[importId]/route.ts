@@ -70,12 +70,14 @@ export async function GET(
           importId: record.id,
         })
         record = await patchKnowledgeImportRecord(record.id, current => {
+          if (current.status !== "queued" && current.status !== "extracting") return
           setKnowledgeImportCandidates(current, candidates)
           current.finishedAt = job.finishedAt
         }) || record
       } else if (job?.status === "failed" || job?.status === "cancelled") {
         const terminalStatus = job.status === "cancelled" ? "cancelled" : "failed"
         record = await patchKnowledgeImportRecord(record.id, current => {
+          if (current.status !== "queued" && current.status !== "extracting") return
           current.status = terminalStatus
           current.stage = terminalStatus === "cancelled" ? "导入已取消" : "资料提炼失败"
           current.error = job.error
@@ -84,6 +86,7 @@ export async function GET(
         }) || record
       } else if (job) {
         record = await patchKnowledgeImportRecord(record.id, current => {
+          if (current.status !== "queued" && current.status !== "extracting") return
           current.status = "extracting"
           current.stage = job.stage || "正在提炼可审核的事实资料"
           current.progressPercent = Math.max(20, Math.min(90, job.progressPercent || 20))
@@ -109,10 +112,15 @@ export async function PATCH(
     const { importId } = await route.params
     const context = await contextFor(request, importId, "edit")
     if (context.response) return context.response
-    if (context.record.backgroundJobId) {
-      await cancelBackgroundJob(context.record.backgroundJobId, context.record.ownerUserId)
+    if (!context.record.backgroundJobId) {
+      return noStore(NextResponse.json({ error: "任务正在创建，请稍后刷新后操作" }, { status: 409 }))
+    }
+    const job = await cancelBackgroundJob(context.record.backgroundJobId, context.record.ownerUserId)
+    if (job?.status !== "cancelled") {
+      return noStore(NextResponse.json({ error: "任务状态已更新，请刷新导入记录查看结果" }, { status: 409 }))
     }
     await patchKnowledgeImportRecord(context.record.id, current => {
+      if (current.status !== "queued" && current.status !== "extracting") return
       current.status = "cancelled"
       current.stage = "导入已取消"
       current.error = undefined

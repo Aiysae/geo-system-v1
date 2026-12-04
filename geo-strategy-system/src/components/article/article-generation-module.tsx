@@ -1,15 +1,13 @@
 "use client"
 
-import ResultGuide from "@/components/reports/result-guide"
-
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import dynamic from "next/dynamic"
 import NextLink from "next/link"
+import { useSearchParams } from "next/navigation"
 import {
   AlertTriangle,
   Check,
   ExternalLink,
-  FileText,
   Globe2,
   Link,
   Loader2,
@@ -20,13 +18,18 @@ import {
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { withoutAudiencePersonas } from "@/lib/audience-personas"
+import { AudiencePersonaPicker } from "@/components/knowledge/audience-persona-picker"
 import { Select } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
+import { ModelIdentity, ProviderIdentity } from "@/components/model-identity"
+import { ModuleBadge } from "@/components/ui/module-icon"
 import ArticleRewriteBrandMapper from "@/components/article/article-rewrite-brand-mapper"
 import ArticleComparisonBrandPanel from "@/components/article/article-comparison-brand-panel"
-import ArticleMethodologyPanel from "@/components/article/article-methodology-panel"
+import ArticleMethodologyPanel, { ARTICLE_METHOD_OPTIONS } from "@/components/article/article-methodology-panel"
 import ArticleQuestionMaterialPanel from "@/components/article/article-question-material-panel"
 import ArticleReadiness from "@/components/article/article-readiness"
+import { CreationChoiceGroup } from "@/components/creation-choice-group"
 import ArticleVideoScriptSettings from "@/components/article/article-video-script-settings"
 import { apiFetch, readApiJson } from "@/lib/api-fetch"
 import {
@@ -38,14 +41,18 @@ import {
 import { ARTICLE_PROMPT_OPTIONS, type ArticlePromptOption } from "@/lib/article-prompt-meta"
 import { supportsArticleComparisonBrands } from "@/lib/article-comparison-brands"
 import { extractQuestionAdvantages, resolveQuestionAdvantage } from "@/lib/geo-strategy/question-advantages"
+import { activeArticleQuestionTask, articleQuestionFields, changeArticleQuestion } from "@/lib/article-batch-question-tasks"
 import { classifyQuestionMethodology } from "@/lib/geo-strategy/question-methodology"
-import { CreditCostBadge } from "@/components/credits/credit-cost-badge"
+import { articlePromptForMethodology, resolveArticlePromptKey } from "@/lib/geo-methodology/registry"
+import { BrandContentCost } from "@/components/credits/brand-content-cost"
 import { useCredits } from "@/components/credits/credits-provider"
 import { ARTICLE_PROMPT_PRICE_KEYS, estimateFeatureCredits } from "@/lib/pricing"
 import { buildArticleSourceModelGroups } from "@/lib/article-source-options"
 import {
+  DEFAULT_ARTICLE_MODEL,
   DEFAULT_ARTICLE_MODEL_PROVIDER,
   hasExplicitArticleModelSelection,
+  isQwenFlashArticleModel,
 } from "@/lib/article-model-default"
 import {
   formatPersonSubjectContext,
@@ -55,9 +62,11 @@ import { cancelBackgroundJob, createBackgroundRequestId, createIdempotentApiJob 
 import { useResumableBackgroundJob } from "@/hooks/use-resumable-background-job"
 import { toUserFacingError } from "@/lib/user-facing-errors"
 import { WORKSPACE_NAVIGATION_EVENT } from "@/lib/workspace-navigation"
+import { buildPublishingWorkspaceUrl } from "@/lib/premium/workspace-navigation"
 import {
   DEFAULT_ARTICLE_VIDEO_SCRIPT_CONFIG,
   isBrandVideoScriptPrompt,
+  ARTICLE_VIDEO_PLATFORM_OPTIONS,
   normalizeArticleVideoScriptConfig,
 } from "@/lib/article-video-script"
 import type { AiProviderPublicSetting } from "@/types/ai-settings"
@@ -69,6 +78,7 @@ import type {
   ArticleGenerationLineage,
   ArticleBatchQuestionTask,
   ArticleMethodologyTrace,
+  ArticleMethodologySelection,
   ArticleModelProviderKey,
   ArticlePromptKey,
   ArticleRewriteAnalysis,
@@ -83,6 +93,7 @@ import type { QuestionItem } from "@/types/geo-strategy"
 
 interface Props {
   client: Client
+  personalWorkspace: boolean
   onChangeClient: (patch: Partial<Client>) => void
 }
 
@@ -180,6 +191,16 @@ const ArticleProductionWorkspace = dynamic(
 )
 
 type ArticleWorkspaceMode = "single" | "batch" | "strategy" | "production" | "rewrite"
+
+function promptForWorkspaceMode(mode: ArticleWorkspaceMode, article: ArticleGenerationState): ArticlePromptKey {
+  return mode === "rewrite"
+    ? "rewrite"
+    : article.promptKey === "rewrite" || (mode === "strategy" && article.promptKey === "shortVideoScript")
+      ? article.methodology?.mode === "manual" && article.methodology.methodKey
+        ? articlePromptForMethodology(article.methodology.methodKey)
+        : "thirdPartyObservation"
+      : article.promptKey
+}
 
 function requestedArticleWorkspaceMode(
   clientId: string,
@@ -299,7 +320,7 @@ function createInitialArticle(client: Client): ArticleGenerationState {
   const initial: ArticleGenerationState = {
     promptKey: "thirdPartyObservation",
     modelProvider: DEFAULT_ARTICLE_MODEL_PROVIDER,
-    model: "",
+    model: DEFAULT_ARTICLE_MODEL,
     modelSelectionSource: "default",
     sourceUrl: "",
     sourceTitle: "",
@@ -309,18 +330,19 @@ function createInitialArticle(client: Client): ArticleGenerationState {
     extractStatus: "idle",
     coreQuestion: "",
     keywords: "",
-    region: "",
-    business: client.industry || "",
+    region: client.knowledgeBase?.regions.join("、") || "",
+    business: [...(client.knowledgeBase?.products || []), ...(client.knowledgeBase?.services || [])].join("、") || client.industry || "",
     advantages: "",
     comparisonBrands: [],
     methodology: {
       mode: "auto",
+      routingVersion: "method-v1",
       articleFormat: "auto",
       targetPlatform: "auto",
       brandLayout: "auto",
       titleStrategy: "auto",
     },
-    audience: "",
+    audience: client.knowledgeBase?.audiences.join("、") || "",
     extraRequirements: "",
     videoScriptConfig: {
       ...DEFAULT_ARTICLE_VIDEO_SCRIPT_CONFIG,
@@ -335,6 +357,12 @@ function createInitialArticle(client: Client): ArticleGenerationState {
           error: "上次生成连接已经中断，请重新发起；新任务将支持断线恢复。",
         }
       : {}),
+  }
+  if (initial.selectedQuestionTask) {
+    const task = activeArticleQuestionTask(initial)
+    Object.assign(initial, task ? articleQuestionFields(task) : {
+      keywords: "", advantages: "", selectedQuestionTask: undefined,
+    })
   }
   initial.modelSelectionSource = saved && hasExplicitArticleModelSelection(saved)
     ? "user"
@@ -356,11 +384,12 @@ function createInitialArticle(client: Client): ArticleGenerationState {
 
 function buildArticleJobPayload(client: Client, article: ArticleGenerationState) {
   const subjectType = getClientSubjectType(client)
-  const selectedQuestionTask = article.selectedQuestionTask?.question.trim() === article.coreQuestion.trim()
-    ? article.selectedQuestionTask
-    : undefined
-  const matchedQuestion = (client.keywordStrategy?.questions || [])
-    .find(item => item.question.trim() === article.coreQuestion.trim())
+  const matchedTask = activeArticleQuestionTask(article, (client.keywordStrategy?.questions || [])
+    .map(question => keywordQuestionToArticleTask(question, collectKeywordAdvantages(client))))
+  const selectedQuestionTask = matchedTask && !activeArticleQuestionTask(article)
+    ? { ...matchedTask, keyword: article.keywords.trim() || matchedTask.keyword,
+        matchedAdvantage: article.advantages.trim() || matchedTask.matchedAdvantage }
+    : matchedTask
   const methodology = article.methodology?.mode === "auto"
     ? {
         ...article.methodology,
@@ -371,15 +400,13 @@ function buildArticleJobPayload(client: Client, article: ArticleGenerationState)
         titleStrategy: "auto" as const,
         targetPlatform: article.methodology.targetPlatform === "auto"
           ? selectedQuestionTask?.platformCandidates?.[0]
-            || matchedQuestion?.platformCandidates?.[0]
             || "auto"
           : article.methodology.targetPlatform,
       }
     : article.methodology
-  const matchedAdvantage = article.advantages.trim()
-    || selectedQuestionTask?.matchedAdvantage
-    || matchedQuestion?.matched_advantage
-    || ""
+  const matchedAdvantage = selectedQuestionTask
+    ? selectedQuestionTask.matchedAdvantage || ""
+    : article.advantages.trim()
   return {
     clientId: client.id,
     promptKey: article.promptKey,
@@ -401,21 +428,22 @@ function buildArticleJobPayload(client: Client, article: ArticleGenerationState)
     rewriteAnalysis: article.rewriteAnalysis,
     rewriteMappings: article.rewriteMappings,
     coreQuestion: article.coreQuestion,
-    keywords: article.keywords,
+    keywords: selectedQuestionTask ? selectedQuestionTask.keyword || "" : article.keywords,
     region: article.region,
     business: article.business,
     advantages: matchedAdvantage,
     comparisonBrands: article.comparisonBrands,
     methodology,
-    knowledgeBase: client.knowledgeBase,
+    knowledgeBase: withoutAudiencePersonas(client.knowledgeBase),
     knowledgeAssetIds: selectedQuestionTask?.knowledgeAssetIds,
-    questionIntent: selectedQuestionTask?.intent || matchedQuestion?.intent,
-    questionId: selectedQuestionTask?.questionId || selectedQuestionTask?.materialId || matchedQuestion?.id,
-    questionSubIntent: selectedQuestionTask?.subIntent || matchedQuestion?.subIntent,
-    questionCategory: selectedQuestionTask?.category || matchedQuestion?.category,
-    questionKeyword: selectedQuestionTask?.keyword || matchedQuestion?.keyword,
-    questionContentAngle: selectedQuestionTask?.contentAngle || matchedQuestion?.content_angle,
-    audience: article.audience,
+    questionIntent: selectedQuestionTask?.intent,
+    questionId: selectedQuestionTask?.materialId || selectedQuestionTask?.questionId,
+    questionSubIntent: selectedQuestionTask?.subIntent,
+    questionCategory: selectedQuestionTask?.category,
+    questionKeyword: selectedQuestionTask?.keyword,
+    questionContentAngle: selectedQuestionTask?.contentAngle,
+    audience: article.audiencePersonaId ? "" : article.audience,
+    audiencePersonaId: article.audiencePersonaId,
     extraRequirements: article.extraRequirements,
     videoScriptConfig: normalizeArticleVideoScriptConfig(article.videoScriptConfig, {
       coreProductService: article.business,
@@ -423,12 +451,19 @@ function buildArticleJobPayload(client: Client, article: ArticleGenerationState)
   }
 }
 
-export default function ArticleGenerationModule({ client, onChangeClient }: Props) {
+export default function ArticleGenerationModule({ client, personalWorkspace, onChangeClient }: Props) {
   const { membership, unlimited } = useCredits()
+  const routeParams = useSearchParams()
+  const teamId = personalWorkspace ? undefined : routeParams.get("teamId") || undefined
   const subjectType = getClientSubjectType(client)
   const isPersonSubject = subjectType === "person"
-  const [article, setArticle] = useState<ArticleGenerationState>(() => createInitialArticle(client))
+  const [article, setArticle] = useState<ArticleGenerationState>(() => {
+    const initial = createInitialArticle(client)
+    const requested = requestedArticleWorkspaceMode(client.id)
+    return requested ? { ...initial, promptKey: promptForWorkspaceMode(requested, initial) } : initial
+  })
   const articleRef = useRef(article)
+  const materialsDetailsRef = useRef<HTMLDetailsElement>(null)
   const hasExplicitSavedModelRef = useRef(
     hasExplicitArticleModelSelection(client.articleGeneration),
   )
@@ -453,7 +488,7 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
     setQuestionMaterialsLoading(true)
     try {
       const response = await apiFetch(
-        `/api/article-generation/question-materials?clientId=${encodeURIComponent(client.id)}`,
+        `/api/article-generation/question-materials?${new URLSearchParams({ clientId: client.id, ...(teamId ? { teamId } : {}) })}`,
         { cache: "no-store" },
       )
       const data = await readApiJson<ArticleQuestionMaterialsResponse>(
@@ -471,7 +506,7 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
     } finally {
       setQuestionMaterialsLoading(false)
     }
-  }, [client.id])
+  }, [client.id, teamId])
 
   useEffect(() => {
     articleRef.current = article
@@ -480,7 +515,13 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
   useEffect(() => {
     const apply = (urlValue?: string) => {
       const requested = requestedArticleWorkspaceMode(client.id, urlValue)
-      if (requested) setWorkspaceMode(requested)
+      if (requested) {
+        setWorkspaceMode(requested)
+        setArticle(current => {
+          const promptKey = promptForWorkspaceMode(requested, current)
+          return promptKey === current.promptKey ? current : { ...current, promptKey }
+        })
+      }
     }
     const onWorkspaceNavigation = (event: Event) => {
       apply((event as CustomEvent<{ url?: string }>).detail?.url)
@@ -591,8 +632,12 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
   const quickAdvantages = keywordAdvantages.slice(0, 24)
   const hasKeywordQuickFill = keywordQuestions.length > 0 || keywordAdvantages.length > 0
 
+  const audiencePersonaId = client.knowledgeBase?.audiencePersonas?.find(persona =>
+    persona.id === article.audiencePersonaId && persona.status === "confirmed")?.id
   const isRewrite = article.promptKey === "rewrite"
   const isBrandVideoScript = isBrandVideoScriptPrompt(article.promptKey)
+  const videoConfig = normalizeArticleVideoScriptConfig(article.videoScriptConfig, { coreProductService: article.business || client.industry })
+  const isVideoScript = activePrompt.contentKind === "video_script"
   const isBatch = workspaceMode === "batch" && !isRewrite
   const isStrategy = workspaceMode === "strategy" && !isRewrite
   const isProduction = workspaceMode === "production" && !isRewrite
@@ -629,10 +674,31 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
         && (!isBrandVideoScript || article.advantages.trim()),
       ) && !isGenerating
   const hasOutput = Boolean(article.output.trim())
-  const articleFeatureKey = ARTICLE_PROMPT_PRICE_KEYS[article.promptKey || "thirdPartyObservation"]
-  const visiblePrompts = isRewrite
-    ? prompts.filter(prompt => prompt.key === "rewrite")
-    : prompts.filter(prompt => prompt.key !== "rewrite")
+  const visibleVideoPrompts = prompts.filter(prompt => prompt.contentKind === "video_script"
+    && prompt.supportedModes.includes(isStrategy ? "strategy" : isBatch ? "batch" : "single"))
+  const articleDirectionTitle = article.methodology?.mode === "manual"
+    ? ARTICLE_METHOD_OPTIONS.find(option => option.value === article.methodology?.methodKey)?.label || "文章"
+    : "按问题自动选择"
+  const outputTitle = isVideoScript || isRewrite ? activePrompt.title : articleDirectionTitle
+  const newTaskMethodology: ArticleMethodologySelection = {
+    mode: "auto",
+    articleFormat: "auto",
+    targetPlatform: "auto",
+    brandLayout: "auto",
+    titleStrategy: "auto",
+    ...article.methodology,
+    routingVersion: "method-v1",
+  }
+  const newTaskPayload = buildArticleJobPayload(client, { ...article, methodology: newTaskMethodology })
+  const newTaskPromptKey = resolveArticlePromptKey({
+    promptKey: article.promptKey,
+    selection: newTaskPayload.methodology,
+    coreQuestion: article.coreQuestion,
+    questionCategory: newTaskPayload.questionCategory,
+    questionIntent: newTaskPayload.questionIntent,
+    primarySubject: client.ourBrand || client.name,
+  })
+  const articleFeatureKey = ARTICLE_PROMPT_PRICE_KEYS[newTaskPromptKey]
   const articleJobRef = client.backgroundJobs?.articleGeneration
 
   function persist(next: ArticleGenerationState) {
@@ -736,13 +802,13 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
       })
       return
     }
+    const next = key === "coreQuestion" ? changeArticleQuestion(article, String(value || "")) : article
     persist({
-      ...article,
+      ...next,
       [key]: value,
-      ...(key === "coreQuestion"
-        && article.selectedQuestionTask
-        && String(value || "").trim() !== article.selectedQuestionTask.question.trim()
-        ? { selectedQuestionTask: undefined }
+      ...(next.selectedQuestionTask && (key === "keywords" || key === "advantages")
+        ? { selectedQuestionTask: { ...next.selectedQuestionTask,
+            ...(key === "keywords" ? { keyword: String(value || "") } : { matchedAdvantage: String(value || "") }) } }
         : {}),
       error: key === "output" ? article.error : undefined,
       status: key === "output" ? article.status : article.status === "error" ? "idle" : article.status,
@@ -763,13 +829,27 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
     })
   }
 
+  function updateMethodology(value: ArticleMethodologySelection) {
+    persist({
+      ...article,
+      promptKey: value.mode === "manual" && value.methodKey
+        ? articlePromptForMethodology(value.methodKey)
+        : article.methodology?.mode === "manual" ? "thirdPartyObservation" : article.promptKey,
+      methodology: { ...value, routingVersion: "method-v1" },
+      status: article.status === "error" ? "idle" : article.status,
+      error: undefined,
+    })
+  }
+
+  function openMaterials() {
+    if (!materialsDetailsRef.current) return
+    materialsDetailsRef.current.open = true
+    materialsDetailsRef.current.scrollIntoView({ behavior: "smooth", block: "start" })
+  }
+
   function updateMode(mode: ArticleWorkspaceMode) {
     setWorkspaceMode(mode)
-    const nextPrompt: ArticlePromptKey = mode === "rewrite"
-      ? "rewrite"
-      : article.promptKey === "rewrite"
-        ? "thirdPartyObservation"
-        : article.promptKey
+    const nextPrompt = promptForWorkspaceMode(mode, article)
     const mappings = normalizeRewriteMappings(article.rewriteMappings)
     persist({
       ...article,
@@ -823,16 +903,13 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
 
   function fillKeywordQuestions() {
     if (keywordQuestions.length === 0) return
-    const firstQuestion = keywordQuestions[0]
+    const task = activeArticleQuestionTask(article, keywordQuestions.map(question => keywordQuestionToArticleTask(question, keywordAdvantages)))
+      || (article.coreQuestion.trim()
+        ? { question: article.coreQuestion, matchedAdvantage: resolveQuestionAdvantage({ question: article.coreQuestion }, keywordAdvantages) }
+        : keywordQuestionToArticleTask(keywordQuestions[0], keywordAdvantages))
     persist({
       ...article,
-      coreQuestion: article.coreQuestion || firstQuestion?.question || "",
-      selectedQuestionTask: article.coreQuestion
-        ? article.selectedQuestionTask
-        : firstQuestion
-          ? keywordQuestionToArticleTask(firstQuestion, keywordAdvantages)
-          : undefined,
-      keywords: keywordQuestions.map(question => question.question).join("\n"),
+      ...articleQuestionFields(task),
       status: article.status === "error" ? "idle" : article.status,
       error: undefined,
     })
@@ -840,40 +917,26 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
 
   function fillKeywordAdvantages() {
     if (keywordAdvantages.length === 0) return
+    const task = activeArticleQuestionTask(article)
+      || { question: article.coreQuestion, keyword: article.keywords,
+        matchedAdvantage: resolveQuestionAdvantage({ question: article.coreQuestion }, keywordAdvantages) }
     persist({
       ...article,
-      advantages: keywordAdvantages.join("\n"),
+      ...articleQuestionFields(task),
       status: article.status === "error" ? "idle" : article.status,
       error: undefined,
     })
   }
 
   function fillKeywordQuestionsAndAdvantages() {
-    const nextQuestions = keywordQuestions.map(question => question.question).filter(Boolean)
-    const firstQuestion = keywordQuestions[0]
-    const firstTask = firstQuestion
-      ? keywordQuestionToArticleTask(firstQuestion, keywordAdvantages)
-      : undefined
-    persist({
-      ...article,
-      coreQuestion: article.coreQuestion || nextQuestions[0] || "",
-      selectedQuestionTask: article.coreQuestion
-        ? article.selectedQuestionTask
-        : firstTask,
-      keywords: nextQuestions.length > 0 ? nextQuestions.join("\n") : article.keywords,
-      advantages: firstTask?.matchedAdvantage || article.advantages,
-      status: article.status === "error" ? "idle" : article.status,
-      error: undefined,
-    })
+    fillKeywordQuestions()
   }
 
   function handleQuestionAsTopic(question: QuestionItem) {
     const task = keywordQuestionToArticleTask(question, keywordAdvantages)
     persist({
       ...article,
-      coreQuestion: question.question,
-      advantages: task.matchedAdvantage || "",
-      selectedQuestionTask: task,
+      ...articleQuestionFields(task),
       status: article.status === "error" ? "idle" : article.status,
       error: undefined,
     })
@@ -883,22 +946,14 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
     const task = articleQuestionMaterialToTask(material)
     persist({
       ...article,
-      coreQuestion: material.question,
-      keywords: material.keyword || article.keywords,
-      advantages: material.matchedAdvantage || "",
-      selectedQuestionTask: task,
+      ...articleQuestionFields(task),
       status: article.status === "error" ? "idle" : article.status,
       error: undefined,
     })
   }
 
   function appendAdvantage(advantage: string) {
-    persist({
-      ...article,
-      advantages: appendUniqueLines(article.advantages, [advantage]),
-      status: article.status === "error" ? "idle" : article.status,
-      error: undefined,
-    })
+    updateField("advantages", appendUniqueLines(article.advantages, [advantage]))
   }
 
   async function runExtractArticle(sourceUrlOverride?: string) {
@@ -1048,6 +1103,8 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
 
     const generating: ArticleGenerationState = {
       ...article,
+      promptKey: newTaskPromptKey,
+      methodology: newTaskMethodology,
       rewriteAnalysis: currentRewriteAnalysis,
       rewriteMappings,
       connectivity: undefined,
@@ -1057,7 +1114,7 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
     }
     persistArticleAndJob(generating, {
       requestId: createBackgroundRequestId("article"),
-      payload: buildArticleJobPayload(client, generating),
+      payload: buildArticleJobPayload(client, { ...generating, audiencePersonaId }),
     })
   }
 
@@ -1081,40 +1138,61 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
     }
   }
 
+  const generationActions = (
+    <div className="space-y-3">
+      {article.error && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+          {article.error}
+        </div>
+      )}
+      {isGenerating && (
+        <div className="rounded-xl border border-cyan-200 bg-cyan-50 px-3 py-2 text-xs leading-5 text-cyan-800">
+          <div className="font-medium">{articleJobState.currentJob?.stage || "正在生成文章"}</div>
+          <div className="text-[11px] text-cyan-700/80">
+            {articleJobState.connectionNotice || "可以继续使用其他功能，完成后文章会自动保存。"}
+          </div>
+        </div>
+      )}
+      <BrandContentCost clientId={personalWorkspace ? client.id : undefined} featureKey={articleFeatureKey} />
+      <div className="flex gap-2">
+        <Button onClick={runGenerate} disabled={!canGenerate} className="h-11 min-w-0 flex-1 gap-2 text-sm font-semibold">
+          {isGenerating ? <Loader2 className="h-4 w-4 animate-spin" /> : hasOutput ? <RefreshCw className="h-4 w-4" /> : <WandSparkles className="h-4 w-4" />}
+          {isGenerating
+            ? articleJobState.currentJob?.status === "queued"
+              ? "正在排队..."
+              : isRewrite ? "改写中..." : isVideoScript ? "文案生成中..." : "生成中..."
+            : hasOutput
+              ? isRewrite ? "重新改写文章" : isVideoScript ? "重新生成文案" : "重新生成文章"
+              : isRewrite ? "开始改写文章" : isVideoScript ? "生成视频文案" : "生成文章"}
+          {!isGenerating && ` · ${estimateFeatureCredits(articleFeatureKey)} 积分`}
+        </Button>
+        {isGenerating && articleJobRef?.jobId && (
+          <Button type="button" variant="outline" onClick={() => void stopArticleJob()} disabled={stoppingJob}
+            className="h-11 shrink-0 gap-1.5 rounded-xl border-rose-200 text-rose-600 hover:bg-rose-50 hover:text-rose-700">
+            {stoppingJob ? <Loader2 className="h-4 w-4 animate-spin" /> : <Square className="h-3.5 w-3.5" />}停止
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+
   return (
     <div className="geo-module-surface">
       <div className="geo-module-header">
         <div className="flex w-full flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="geo-module-icon">
-              <FileText className="h-4 w-4 text-white" />
-            </div>
+            <ModuleBadge module="article" />
             <div className="min-w-0">
               <div className="geo-module-title">
-                文章生成 · GEO 内容写作台
+                文章创作
               </div>
               <div className="geo-module-description truncate">
-                {isProduction ? "按发布计划生产" : isStrategy ? "关键词策略自动成文" : isBatch ? "批量文章创作" : isRewrite ? "文章改写" : activePrompt.title}
+                {isProduction ? "按发布计划生产" : isStrategy ? "从问题池批量创作" : isBatch ? "批量文章创作" : isRewrite ? "文章改写" : isVideoScript ? activePrompt.title : "选问题和平台，生成后修改、发布"}
               </div>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="outline" asChild><NextLink href="/publishing">打开分发台<ExternalLink className="h-3.5 w-3.5" /></NextLink></Button>
-            {article.connectivity && (
-              <span
-                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium ${
-                  article.connectivity.mode === "web"
-                    ? "bg-emerald-50 text-emerald-700"
-                    : "bg-amber-50 text-amber-700"
-                }`}
-                title={article.connectivity.mode === "web"
-                  ? `已使用实时联网资料生成，共获取 ${article.connectivity.sourceCount} 条资料`
-                  : article.connectivity.fallbackReason || "联网多次未成功，已使用普通模式完成"}
-              >
-                <Globe2 className="h-3 w-3" />
-                {article.connectivity.mode === "web" ? "联网生成完成" : "普通模式完成"}
-              </span>
-            )}
+            {hasOutput && <Button size="sm" variant="outline" asChild><NextLink href={buildPublishingWorkspaceUrl(client.id, personalWorkspace ? undefined : routeParams.get("teamId") || undefined)}>打开分发台<ExternalLink className="h-3.5 w-3.5" /></NextLink></Button>}
             {article.generatedAt && (
               <span className="rounded-lg bg-slate-100 px-2 py-1 text-[11px] text-slate-500">
                 {new Date(article.generatedAt).toLocaleString("zh-CN", { hour12: false })}
@@ -1124,26 +1202,11 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
         </div>
       </div>
 
-      <ResultGuide
-        title="内容成果导读"
-        status={isBulkWorkspace ? "批量工作区" : isGenerating ? "内容生成中" : article.status === "error" ? "本次生成未完成" : hasOutput ? "已有内容草稿" : "待生成内容"}
-        summary={isProduction ? "按发布计划查看内容生产与交付进度，逐项核对文章和发布情况。" : isStrategy ? "从关键词策略中的问题组织内容，查看每个问题对应的生成成果。" : isBatch ? "集中查看批量任务的生成状态，完成后逐篇核对内容。" : hasOutput ? "当前已有内容草稿。先核对正文中的事实、品牌表述和来源，再决定是否发布。" : "围绕客户真正关心的问题形成内容草稿，生成后还需完成事实核对与发布确认。"}
-        facts={!isBulkWorkspace && article.connectivity ? [
-          { label: "资料模式", value: article.connectivity.mode === "web" ? "联网资料" : "普通模式" },
-          { label: "联网参考资料", value: `${article.connectivity.sourceCount} 条` },
-        ] : []}
-        note={isBulkWorkspace ? "生成完成与发布完成是不同状态，请以各任务及发布记录为准。" : isGenerating && hasOutput ? "新内容生成中，下方正文仍可能是上一次草稿。" : "生成完成不代表已发布；发布状态以发布记录为准。"}
-        nextSteps={isBulkWorkspace ? ["先检查任务状态，处理未完成或报错的项目。", "核对每篇文章的事实与引用，再按现有流程确认发布。"] : hasOutput ? ["阅读正文，核对产品信息、数字和引用来源。", "确认内容后安排发布或导出，并在执行反馈中核验结果。"] : ["确定要回答的问题并补充真实资料。", "由项目负责人生成草稿，完成后核对内容与来源。"]}
-      />
       <div className={`grid items-start gap-4 p-3 sm:p-4 ${
         isProduction ? "lg:grid-cols-1" : "lg:grid-cols-[minmax(340px,0.82fr)_minmax(0,1.18fr)]"
       }`}>
         <div className={hasOutput && !isBulkWorkspace ? "order-2 space-y-4 lg:order-1" : "space-y-4"}>
           <section className="geo-panel p-3 sm:p-4">
-            <div className="mb-3 flex items-center gap-2 text-xs font-semibold text-slate-700">
-              <WandSparkles className="h-3.5 w-3.5 text-[#1677FF]" />
-              生成设置
-            </div>
             <div className="geo-segmented mb-3 grid-cols-3 [&>button]:whitespace-nowrap [&>button]:px-2">
               <button
                 type="button"
@@ -1204,114 +1267,204 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
                 </div>
               </div>
             ) : null}
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="text-xs">
-                <span className="mb-1.5 block font-medium text-slate-500">选择模型</span>
-                <Select
-                  value={article.modelProvider}
-                  onChange={event => updateProvider(event.target.value as ArticleModelProviderKey)}
-                >
-                  {providers.length === 0 && gateways.length === 0 && <option value="article">文章生成</option>}
-                  {providers.length > 0 && (
-                    <optgroup label="系统模型">
-                      {providers.map(provider => (
-                        <option key={provider.key} value={provider.key}>
-                          {provider.label}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {gateways.length > 0 && (
-                    <optgroup label="海外模型中转站">
-                      {gateways.map(gateway => (
-                        <option key={gateway.id} value={gateway.providerKey}>
-                          {gateway.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </Select>
-              </label>
-              <Label className="text-xs">
-                <span className="mb-1.5 block font-medium text-slate-500">具体模型</span>
-                {activeGateway && activeGatewayModels.length > 0 ? (
-                  <Select
-                    value={article.model}
-                    onChange={event => updateField("model", event.target.value)}
-                  >
-                    {(["gpt", "claude", "gemini", "other"] as AiGatewayModelFamily[]).map(family => {
-                      const familyModels = activeGatewayModels.filter(model => model.family === family)
-                      if (familyModels.length === 0) return null
-                      return (
-                        <optgroup key={family} label={gatewayFamilyLabel(family)}>
-                          {familyModels.map(model => (
-                            <option key={model.id} value={model.id}>{model.displayName || model.id}</option>
-                          ))}
-                        </optgroup>
-                      )
-                    })}
-                  </Select>
-                ) : (
-                  <Input
-                    value={article.model}
-                    onChange={event => updateField("model", event.target.value)}
-                    placeholder={activeProvider?.model || activePrompt.defaultModelHint}
-                    className="h-10 rounded-lg bg-white"
-                  />
-                )}
+            <AudiencePersonaPicker
+              personas={client.knowledgeBase?.audiencePersonas}
+              value={audiencePersonaId}
+              onChange={id => updateField("audiencePersonaId", id || undefined)}
+              disabled={isGenerating}
+            />
+            {!isStrategy && !isProduction && !isRewrite && (
+              <Label className="mb-3 block text-xs">
+                <span className="mb-1.5 block font-medium text-slate-500">文章主题 / 用户问题</span>
+                <Input
+                  aria-label="文章主题 / 用户问题"
+                  value={article.coreQuestion}
+                  onChange={event => updateField("coreQuestion", event.target.value)}
+                  placeholder="例如：深圳企业做 GEO 内容，为什么进不了 AI 搜索答案？"
+                  className="h-10 rounded-lg bg-white"
+                />
               </Label>
-            </div>
-            <p className="break-all text-xs text-slate-500">
-              新任务使用：{article.model || activeProvider?.model || "请填写具体型号"}。
-              已有批次及其重试沿用创建时的型号；切换型号后请新建批次。
-            </p>
+            )}
+            {!isBulkWorkspace && !isRewrite && (keywordQuestions.length > 0 || questionMaterials.length > 0) && (
+              <div className="mb-3">
+                <Select
+                  aria-label="选择已有问题"
+                  value=""
+                  onChange={event => {
+                    const [source, index] = event.target.value.split(":")
+                    if (source === "strategy" && keywordQuestions[Number(index)]) handleQuestionAsTopic(keywordQuestions[Number(index)])
+                    if (source === "material" && questionMaterials[Number(index)]) handleMaterialAsTopic(questionMaterials[Number(index)])
+                  }}
+                >
+                  <option value="">或从已有问题中选择</option>
+                  {keywordQuestions.length > 0 && <optgroup label="关键词策略问题">
+                    {keywordQuestions.map((question, index) => <option key={question.id} value={`strategy:${index}`}>{question.question}{question.matched_advantage ? ` · ${question.matched_advantage}` : ""}</option>)}
+                  </optgroup>}
+                  {questionMaterials.length > 0 && <optgroup label="已导入的问题">
+                    {questionMaterials.map((material, index) => <option key={material.id} value={`material:${index}`}>{material.question}{material.matchedAdvantage ? ` · ${material.matchedAdvantage}` : ""}</option>)}
+                  </optgroup>}
+                </Select>
+              </div>
+            )}
+            {!isRewrite && !isProduction && (
+              <div className="mb-3">
+                <Label className="text-xs">
+                  <span className="mb-1.5 block font-medium text-slate-600">内容形式</span>
+                  <Select
+                    aria-label="内容形式"
+                    value={isVideoScript ? article.promptKey : "article"}
+                    onChange={event => updatePrompt(event.target.value === "article"
+                      ? article.methodology?.mode === "manual" && article.methodology.methodKey
+                        ? articlePromptForMethodology(article.methodology.methodKey)
+                        : "thirdPartyObservation"
+                      : event.target.value as ArticlePromptKey)}
+                  >
+                    <option value="article">文章</option>
+                    {visibleVideoPrompts.map(prompt => <option key={prompt.key} value={prompt.key}>{prompt.title}</option>)}
+                  </Select>
+                </Label>
+              </div>
+            )}
+            {!isRewrite && !isProduction && !isVideoScript && <div className="mb-3">
+              <ArticleMethodologyPanel
+                value={article.methodology}
+                knowledgeAssetCount={client.knowledgeBase?.assets.length || 0}
+                sourceLinkedAssetCount={(client.knowledgeBase?.assets || [])
+                  .filter(asset => asset.sourceUrls.length > 0 || asset.sourceFileName).length}
+                onChange={updateMethodology}
+              />
+            </div>}
+            {isBrandVideoScript && !isRewrite && !isProduction && <div className="mb-3 space-y-2">
+              <CreationChoiceGroup label="脚本适配平台" options={ARTICLE_VIDEO_PLATFORM_OPTIONS} value={videoConfig.platform}
+                onChange={platform => updateField("videoScriptConfig", { ...videoConfig, platform })} />
+              {videoConfig.platform === "other" && <Label className="block text-sm">
+                平台名称
+                <Input value={videoConfig.customPlatform} onChange={event => updateField("videoScriptConfig", { ...videoConfig, customPlatform: event.target.value })}
+                  placeholder="填写发布平台" className="mt-1.5" />
+              </Label>}
+            </div>}
+            {!isBulkWorkspace && !isRewrite && (
+              <div className="space-y-3">
+                <p className="text-xs leading-5 text-slate-500">
+                  已带入 {client.ourBrand || client.name} 的品牌信息
+                  {client.knowledgeBase?.assets.length ? ` · ${client.knowledgeBase.assets.length} 条事实资料，生成时按问题匹配` : "，可在下方补充本篇事实"}。
+                </p>
+                <Label className="block text-xs">
+                  <span className="mb-1.5 block font-medium text-slate-500">补充要求（选填）</span>
+                  <Textarea value={article.extraRequirements} onChange={event => updateField("extraRequirements", event.target.value)}
+                    placeholder="例如：面向采购负责人，约 1200 字，语气专业" className="min-h-[64px] rounded-lg bg-white" />
+                </Label>
+                {isBrandVideoScript && <Label className="text-xs">
+                  <span className="mb-1.5 block font-medium text-slate-600">核心优势 / 可验证事实（必填）</span>
+                  <Textarea value={article.advantages} onChange={event => updateField("advantages", event.target.value)} placeholder="填写本条视频要讲清楚的真实优势或事实" className="min-h-[72px] rounded-lg bg-white" />
+                </Label>}
+                {!isVideoScript && article.coreQuestion.trim() && <ArticleReadiness
+                  promptKey={article.promptKey}
+                  methodology={newTaskMethodology}
+                  coreQuestion={article.coreQuestion}
+                  primarySubject={client.ourBrand || client.name}
+                  region={article.region}
+                  business={article.business}
+                  advantages={article.advantages}
+                  comparisonBrands={article.comparisonBrands || []}
+                  knowledgeBase={client.knowledgeBase}
+                  compact
+                  onOpenMaterials={openMaterials}
+                />}
+                {generationActions}
+              </div>
+            )}
             {settingsError && (
               <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700">
                 {settingsError}
               </div>
             )}
+            <details className="mt-4 border-t border-slate-100 pt-3">
+              <summary className="cursor-pointer text-xs font-medium text-slate-600">模型设置</summary>
+              <div className="mt-3 space-y-3">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="text-xs">
+                    <span className="mb-1.5 block font-medium text-slate-500">选择模型</span>
+                    <Select
+                      value={article.modelProvider}
+                      onChange={event => updateProvider(event.target.value as ArticleModelProviderKey)}
+                    >
+                      {providers.length === 0 && gateways.length === 0 && <option value="article">文章生成</option>}
+                      {providers.length > 0 && (
+                        <optgroup label="系统模型">
+                          {providers.map(provider => (
+                            <option key={provider.key} value={provider.key}>
+                              {provider.label}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {gateways.length > 0 && (
+                        <optgroup label="海外模型中转站">
+                          {gateways.map(gateway => (
+                            <option key={gateway.id} value={gateway.providerKey}>
+                              {gateway.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </Select>
+                    <ProviderIdentity
+                      provider={article.modelProvider}
+                      label={activeGateway?.name || activeProvider?.label || "文章生成"}
+                      className="mt-2 text-[11px] text-slate-600"
+                    />
+                  </label>
+                  <Label className="text-xs">
+                    <span className="mb-1.5 block font-medium text-slate-500">具体模型</span>
+                    {activeGateway && activeGatewayModels.length > 0 ? (
+                      <Select
+                        value={article.model}
+                        onChange={event => updateField("model", event.target.value)}
+                      >
+                        {(["gpt", "claude", "gemini", "other"] as AiGatewayModelFamily[]).map(family => {
+                          const familyModels = activeGatewayModels.filter(model => model.family === family)
+                          if (familyModels.length === 0) return null
+                          return (
+                            <optgroup key={family} label={gatewayFamilyLabel(family)}>
+                              {familyModels.map(model => (
+                                <option key={model.id} value={model.id}>{model.displayName || model.id}</option>
+                              ))}
+                            </optgroup>
+                          )
+                        })}
+                      </Select>
+                    ) : (
+                      <Input
+                        value={article.model}
+                        onChange={event => updateField("model", event.target.value)}
+                        placeholder={activeProvider?.model || activePrompt.defaultModelHint}
+                        className="h-10 rounded-lg bg-white"
+                      />
+                    )}
+                  </Label>
+                </div>
+                <div className="space-y-1 text-xs text-slate-500">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span>新任务使用：</span>
+                    <ModelIdentity
+                      model={article.model || activeProvider?.model || "请填写具体型号"}
+                      provider={article.modelProvider}
+                      textClassName="break-all"
+                    />
+                    {isQwenFlashArticleModel(article.modelProvider, article.model) && (
+                      <span className="rounded bg-blue-50 px-1.5 py-0.5 text-blue-700">思考已开启</span>
+                    )}
+                  </div>
+                  <p>已有批次及其重试沿用创建时的型号；切换型号后请新建批次。</p>
+                </div>
+              </div>
+            </details>
           </section>
 
-          {!isStrategy && !isProduction && <section className="geo-panel p-3 sm:p-4">
-            <div className="mb-3 flex items-center justify-between gap-3">
-              <div className="text-xs font-semibold text-slate-700">
-                {isRewrite ? "改写方式" : "创作类型"}
-              </div>
-              <span className="text-[10px] text-slate-400">{visiblePrompts.length} 种类型</span>
-            </div>
-            <div className="grid max-h-[312px] gap-1.5 overflow-y-auto pr-1">
-              {visiblePrompts.map(prompt => {
-                const active = prompt.key === article.promptKey
-                return (
-                  <button
-                    key={prompt.key}
-                    type="button"
-                    onClick={() => updatePrompt(prompt.key)}
-                    className={`rounded-lg border px-3 py-2.5 text-left transition ${
-                      active
-                        ? "border-[#1677FF] bg-[#EEF6FF] text-slate-900 shadow-sm"
-                        : "border-slate-200 bg-white text-slate-600 hover:border-blue-200 hover:bg-slate-50"
-                    }`}
-                  >
-                    <span className="flex items-center justify-between gap-3">
-                      <span className="text-sm font-semibold">
-                        {prompt.title}
-                      </span>
-                      <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] text-slate-500">
-                        {prompt.outputType}
-                      </span>
-                    </span>
-                    <span className="mt-1 line-clamp-2 block text-[11px] leading-5 text-slate-500">
-                      {prompt.description}
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
-          </section>}
-
-          {!isProduction && <section className="geo-panel p-3 sm:p-4">
-            <div className="grid gap-3">
+          {!isProduction && <details ref={materialsDetailsRef} className="geo-panel p-3 sm:p-4" open={isRewrite}>
+            <summary className="cursor-pointer text-xs font-semibold text-slate-700">{isRewrite ? "原文与改写要求" : "企业资料与写作设置"}</summary>
+            <div className="mt-3 grid gap-3">
               {isRewrite ? (
                 <>
                   <div className="border-y border-slate-100 py-3">
@@ -1348,7 +1501,8 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
                                     : "text-slate-500 hover:text-slate-800"
                                 }`}
                               >
-                                {group.label} · {group.sourceCount}
+                                <ModelIdentity model={group.model} label={group.label} />
+                                <span className="ml-1">· {group.sourceCount}</span>
                               </button>
                             )
                           })}
@@ -1510,7 +1664,7 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
                         disabled={keywordQuestions.length === 0}
                         className="rounded-lg border border-cyan-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-cyan-700 transition hover:bg-cyan-50 disabled:opacity-50"
                       >
-                        填入全部疑问句
+                        填入本篇疑问句
                       </button>
                       <button
                         type="button"
@@ -1518,7 +1672,7 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
                         disabled={keywordAdvantages.length === 0}
                         className="rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-emerald-700 transition hover:bg-emerald-50 disabled:opacity-50"
                       >
-                        填入主要优势
+                        填入本篇优势
                       </button>
                       <button
                         type="button"
@@ -1572,6 +1726,7 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
 
               <ArticleQuestionMaterialPanel
                 clientId={client.id}
+                teamId={teamId}
                 materials={questionMaterials}
                 loading={questionMaterialsLoading}
                 loadError={questionMaterialsError}
@@ -1579,15 +1734,6 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
                 onUseMaterial={handleMaterialAsTopic}
               />
 
-              <Label className="text-xs">
-                <span className="mb-1.5 block font-medium text-slate-500">核心搜索问题 / 内容主题</span>
-                <Input
-                  value={article.coreQuestion}
-                  onChange={event => updateField("coreQuestion", event.target.value)}
-                  placeholder="例如：深圳企业做 GEO 内容，为什么进不了 AI 搜索答案？"
-                  className="h-10 rounded-lg bg-white"
-                />
-              </Label>
               <Label className="text-xs">
                 <span className="mb-1.5 block font-medium text-slate-500">关键词 / 相关问题</span>
                 <Textarea
@@ -1597,6 +1743,10 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
                   className="min-h-[90px] rounded-lg bg-white"
                 />
               </Label>
+              {!audiencePersonaId && <Label className="text-xs">
+                <span className="mb-1.5 block font-medium text-slate-500">目标读者</span>
+                <Input value={article.audience} onChange={event => updateField("audience", event.target.value)} placeholder="例如：采购负责人、行业从业者" className="h-10 rounded-lg bg-white" />
+              </Label>}
               <div className="grid gap-3 sm:grid-cols-2">
                 <Label className="text-xs">
                   <span className="mb-1.5 block font-medium text-slate-500">所在地域</span>
@@ -1619,7 +1769,7 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
                   />
                 </Label>
               </div>
-              <Label className="text-xs">
+              {(!isBrandVideoScript || isBulkWorkspace) && <Label className="text-xs">
                 <span className="mb-1.5 block font-medium text-slate-500">
                   {isPersonSubject ? "专业优势 / 可验证事实" : "核心优势 / 可验证事实"}
                 </span>
@@ -1629,7 +1779,7 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
                   placeholder={"例如：交付经验、客户复购率、案例数量、服务流程、质保范围\n缺少事实时可留空，系统会要求模型避免编造"}
                   className="min-h-[95px] rounded-lg bg-white"
                 />
-              </Label>
+              </Label>}
               {isBrandVideoScript && (
                 <ArticleVideoScriptSettings
                   value={article.videoScriptConfig}
@@ -1637,25 +1787,7 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
                   onChange={value => updateField("videoScriptConfig", value)}
                 />
               )}
-              {!isBrandVideoScript && <ArticleMethodologyPanel
-                value={article.methodology}
-                knowledgeAssetCount={client.knowledgeBase?.assets.length || 0}
-                sourceLinkedAssetCount={(client.knowledgeBase?.assets || [])
-                  .filter(asset => asset.sourceUrls.length > 0).length}
-                onChange={value => updateField("methodology", value)}
-              />}
-              {!isBrandVideoScript && <ArticleReadiness
-                promptKey={article.promptKey}
-                methodology={article.methodology}
-                coreQuestion={article.coreQuestion}
-                primarySubject={client.ourBrand || client.name}
-                region={article.region}
-                business={article.business}
-                advantages={article.advantages}
-                comparisonBrands={article.comparisonBrands || []}
-                knowledgeBase={client.knowledgeBase}
-              />}
-              {!isBrandVideoScript && (supportsArticleComparisonBrands(article.promptKey) || isStrategy || usesMultiSubjectFormat) && (
+              {!isVideoScript && (supportsArticleComparisonBrands(article.promptKey) || isStrategy || usesMultiSubjectFormat) && (
                 <ArticleComparisonBrandPanel
                   primaryBrand={client.ourBrand || client.name}
                   suggestedBrands={client.competitors || []}
@@ -1663,90 +1795,25 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
                   onChange={value => updateField("comparisonBrands", value)}
                 />
               )}
-              <Label className="text-xs">
-                <span className="mb-1.5 block font-medium text-slate-500">
-                  {isBrandVideoScript ? "目标受众 / 补充要求" : "目标读者 / 补充要求"}
-                </span>
-                <Textarea
-                  value={[article.audience, article.extraRequirements].filter(Boolean).join("\n---\n")}
-                  onChange={event => {
-                    const [audience = "", ...rest] = event.target.value.split(/\n---\n/)
-                    persist({
-                      ...article,
-                      audience,
-                      extraRequirements: rest.join("\n---\n"),
-                      status: article.status === "error" ? "idle" : article.status,
-                      error: undefined,
-                    })
-                  }}
-                  placeholder={"目标读者：老板 / 采购负责人 / 运营负责人\n---\n补充要求：语气、字数、发布平台、禁用说法等"}
-                  className="min-h-[95px] rounded-lg bg-white"
-                />
-              </Label>
+              {isBulkWorkspace && <Label className="text-xs">
+                <span className="mb-1.5 block font-medium text-slate-600">补充要求</span>
+                <Textarea value={article.extraRequirements} onChange={event => updateField("extraRequirements", event.target.value)}
+                  placeholder="语气、字数或发布平台" className="min-h-[80px] rounded-lg bg-white" />
+              </Label>}
+
                 </>
               )}
             </div>
-          </section>}
+          </details>}
 
-          {!isBulkWorkspace && article.error && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
-              {article.error}
-            </div>
-          )}
-
-          {!isBulkWorkspace && isGenerating && (
-            <div className="rounded-xl border border-cyan-200 bg-cyan-50 px-3 py-2 text-xs leading-5 text-cyan-800">
-              <div className="font-medium">
-                {articleJobState.currentJob?.stage || "正在生成文章"}
-              </div>
-              <div className="text-[11px] text-cyan-700/80">
-                {articleJobState.connectionNotice || "可以继续使用其他功能，完成后文章会自动保存。"}
-              </div>
-            </div>
-          )}
-
-          {!isBulkWorkspace && <CreditCostBadge featureKey={articleFeatureKey} className="w-fit" />}
-
-          {!isBulkWorkspace && <div className="flex gap-2">
-            <Button
-              onClick={runGenerate}
-              disabled={!canGenerate}
-              className="h-11 min-w-0 flex-1 gap-2 text-sm font-semibold"
-            >
-              {isGenerating ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : hasOutput ? (
-                <RefreshCw className="h-4 w-4" />
-              ) : (
-                <WandSparkles className="h-4 w-4" />
-              )}
-              {isGenerating
-                ? articleJobState.currentJob?.status === "queued"
-                  ? "正在排队..."
-                  : isRewrite ? "改写中..." : isBrandVideoScript ? "文案生成中..." : "生成中..."
-                : hasOutput
-                  ? isRewrite ? "重新改写文章" : isBrandVideoScript ? "重新生成文案" : "重新生成文章"
-                  : isRewrite ? "开始改写文章" : isBrandVideoScript ? "生成视频文案" : "生成文章"}
-            </Button>
-            {isGenerating && articleJobRef?.jobId && (
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => void stopArticleJob()}
-                disabled={stoppingJob}
-                className="h-11 shrink-0 gap-1.5 rounded-xl border-rose-200 text-rose-600 hover:bg-rose-50 hover:text-rose-700"
-              >
-                {stoppingJob ? <Loader2 className="h-4 w-4 animate-spin" /> : <Square className="h-3.5 w-3.5" />}
-                停止
-              </Button>
-            )}
-          </div>}
+          {isRewrite && generationActions}
         </div>
 
         {isProduction ? (
           <ArticleProductionWorkspace
             key={`${client.id}:production`}
             clientId={client.id}
+            audiencePersonaId={audiencePersonaId}
             modelProvider={article.modelProvider}
             model={article.model}
           />
@@ -1759,7 +1826,7 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
             hasAccess={unlimited || ["vip3", "vip4", "vip5", "vip6"].includes(membership.tier)}
             membershipTier={membership.tier}
             basePayload={{
-              promptKey: article.promptKey === "rewrite" ? "thirdPartyObservation" : article.promptKey,
+              promptKey: newTaskPromptKey,
               modelProvider: article.modelProvider,
               model: article.model,
               clientName: client.name,
@@ -1778,9 +1845,10 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
               business: article.business,
               advantages: "",
               comparisonBrands: article.comparisonBrands || [],
-              methodology: article.methodology,
-              knowledgeBase: client.knowledgeBase,
-              audience: article.audience,
+              methodology: newTaskMethodology,
+              knowledgeBase: withoutAudiencePersonas(client.knowledgeBase),
+              audience: audiencePersonaId ? "" : article.audience,
+              audiencePersonaId,
               extraRequirements: article.extraRequirements,
               videoScriptConfig: normalizeArticleVideoScriptConfig(article.videoScriptConfig, {
                 coreProductService: article.business,
@@ -1792,9 +1860,9 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
           <ArticleBatchWorkspace
             key={client.id}
             clientId={client.id}
-            promptTitle={activePrompt.title}
+            promptTitle={outputTitle}
             basePayload={{
-              promptKey: article.promptKey,
+              promptKey: newTaskPromptKey,
               modelProvider: article.modelProvider,
               model: article.model,
               clientName: client.name,
@@ -1811,9 +1879,10 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
               business: article.business,
               advantages: article.advantages,
               comparisonBrands: article.comparisonBrands || [],
-              methodology: article.methodology,
-              knowledgeBase: client.knowledgeBase,
-              audience: article.audience,
+              methodology: newTaskMethodology,
+              knowledgeBase: withoutAudiencePersonas(client.knowledgeBase),
+              audience: audiencePersonaId ? "" : article.audience,
+              audiencePersonaId,
               extraRequirements: article.extraRequirements,
               videoScriptConfig: normalizeArticleVideoScriptConfig(article.videoScriptConfig, {
                 coreProductService: article.business,
@@ -1830,7 +1899,7 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
               <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-800">
                 <div className="flex items-center gap-2 font-semibold">
                   <AlertTriangle className="h-4 w-4 shrink-0" />
-                  {isBrandVideoScript ? "视频文案" : "文章"}已生成，系统建议人工复核
+                  {isVideoScript ? "视频文案" : "文章"}已生成，系统建议人工复核
                 </div>
                 <div className="mt-1 text-xs text-amber-700">
                   {article.qualityAudit.issues.length > 0
@@ -1841,36 +1910,76 @@ export default function ArticleGenerationModule({ client, onChangeClient }: Prop
             )}
             <ArticleMarkdownWorkspace
               value={article.output}
+              audiencePersonaId={article.lineage?.audiencePersonaId}
               onChange={value => updateField("output", value)}
-              fileBaseName={buildFileBaseName(client, activePrompt)}
+              fileBaseName={buildFileBaseName(client, { ...activePrompt, title: isVideoScript || isRewrite ? activePrompt.title : "文章" })}
               title={client.ourBrand || client.name || activePrompt.title || "文章生成"}
               statusText={article.status === "error" && article.output
                 ? "任务未完成，已保留草稿；可编辑和导出，发布前请复核"
                 : article.status === "done"
                 ? article.qualityAudit?.finalPassed === false
                   ? "已生成，等待人工复核；仍可编辑、预览和导出"
-                  : isBrandVideoScript
+                  : isVideoScript
                     ? "已生成，可编辑、预览或导出"
                     : "已生成，可编辑、预览、导出或加入分发台"
-                : isRewrite ? "等待改写" : isBrandVideoScript ? "等待生成视频文案" : "等待生成"}
+                : hasOutput
+                  ? isGenerating ? "正在生成新稿，当前展示已保存稿件" : "当前稿件，可编辑、预览和导出"
+                : isRewrite ? "等待改写" : isVideoScript ? "等待生成视频文案" : "等待生成"}
               placeholder={isGenerating
                 ? isRewrite
                   ? "模型正在改写文章..."
-                  : isBrandVideoScript
+                  : isVideoScript
                     ? "模型正在生成视频文案..."
                     : "模型正在生成文章..."
                 : isBrandVideoScript
                   ? "生成后的专业视角、标题、正文和标签会显示在这里"
+                  : isVideoScript
+                    ? "生成后的视频文案会显示在这里"
                   : "生成后的 Markdown 内容会显示在这里"}
-              contentKind={isBrandVideoScript ? "video_script" : "article"}
+              contentKind={isVideoScript ? "video_script" : "article"}
               publishing={article.publishing}
               clientId={client.id}
+              personalWorkspace={personalWorkspace}
             />
+            {hasOutput && <ArticleGenerationRecord article={article} client={client} />}
           </div>
         )}
       </div>
     </div>
   )
+}
+
+function ArticleGenerationRecord({ article, client }: { article: ArticleGenerationState; client: Client }) {
+  const trace = article.methodologyTrace || article.lineage?.methodologyTrace
+  const usedAssets = (client.knowledgeBase?.assets || []).filter(asset => trace?.knowledgeAssetIds.includes(asset.id))
+  const usedSources = (client.knowledgeBase?.sources || []).filter(source => trace?.knowledgeSourceIds?.includes(source.id))
+  const methodTitle = ARTICLE_METHOD_OPTIONS.find(option => option.value === trace?.methodKey)?.label
+
+  return <details className="geo-panel px-3 py-3 sm:px-4">
+    <summary className="cursor-pointer text-xs font-medium text-slate-600">本篇依据与生成记录</summary>
+    <div className="mt-3 space-y-3 text-xs leading-5 text-slate-600">
+      {trace ? <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-2">
+        <div><dt className="inline text-slate-500">文章方向：</dt><dd className="inline">{methodTitle || trace.methodKey}</dd></div>
+        {trace.methodVersion && <div><dt className="inline text-slate-500">方法版本：</dt><dd className="inline break-all">{trace.methodVersion}</dd></div>}
+        {trace.knowledgeBaseRevision !== undefined && <div><dt className="inline text-slate-500">企业资料版本：</dt><dd className="inline">{trace.knowledgeBaseRevision}</dd></div>}
+        {article.lineage?.model && <div><dt className="inline text-slate-500">生成模型：</dt><dd className="inline break-all">{article.lineage.model}</dd></div>}
+      </dl> : <p>此稿未记录文章方向与资料版本。</p>}
+      {trace?.sourceReferences?.length ? <div>
+        <div className="font-medium text-slate-700">原稿来源与版本</div>
+        <ul className="mt-1 space-y-1">{trace.sourceReferences.map(source => <li key={source} className="break-words">{source}</li>)}</ul>
+      </div> : null}
+      <div>
+        <div className="font-medium text-slate-700">本篇选用资料</div>
+        {usedAssets.length || usedSources.length ? <ul className="mt-1 space-y-1">
+          {usedAssets.map(asset => <li key={asset.id} className="break-words">{asset.title}{asset.sourceFileName ? ` · ${asset.sourceFileName}` : ""}</li>)}
+          {usedSources.map(source => <li key={source.id} className="break-words">{source.title}{source.url ? ` · ${source.url}` : source.fileName ? ` · ${source.fileName}` : ""}</li>)}
+        </ul> : <p className="mt-1 text-slate-500">此稿未记录可展示的资料来源。</p>}
+      </div>
+      {article.connectivity && <p className="text-slate-500">{article.connectivity.mode === "web"
+        ? `生成时使用了 ${article.connectivity.sourceCount} 条联网资料。`
+        : article.connectivity.fallbackReason || "本篇使用普通模式生成。"}</p>}
+    </div>
+  </details>
 }
 
 function buildFileBaseName(client: Client, prompt: ArticlePromptOption): string {

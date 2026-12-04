@@ -44,13 +44,19 @@ function cleanNames(value: unknown): string[] {
   return Array.from(new Set(names)).slice(0, MAX_NAMES)
 }
 
-export function parseArticleSourcePlan(content: string): ArticleSourcePlan {
-  const source = String(content || "")
+function extractArticleSourcePlanJson(source: string): string | null {
   const start = source.indexOf("{")
   const end = source.lastIndexOf("}")
-  if (start < 0 || end <= start) return { laws: [], standards: [] }
+  if (start < 0 || end <= start) return null
+  return source.slice(start, end + 1)
+}
+
+export function parseArticleSourcePlan(content: string): ArticleSourcePlan {
+  const source = String(content || "")
+  const json = extractArticleSourcePlanJson(source)
+  if (json === null) return { laws: [], standards: [] }
   try {
-    const parsed = JSON.parse(source.slice(start, end + 1)) as Record<string, unknown>
+    const parsed = JSON.parse(json) as Record<string, unknown>
     return { laws: cleanNames(parsed.laws), standards: cleanNames(parsed.standards) }
   } catch {
     return { laws: [], standards: [] }

@@ -22,8 +22,12 @@ export const DESKTOP_DOWNLOADS = {
 
 export type DesktopDownloadPlatform = keyof typeof DESKTOP_DOWNLOADS
 
-export function getDesktopDownload(platform: string) {
-  return platform === "windows" || platform === "mac"
-    ? DESKTOP_DOWNLOADS[platform]
-    : null
+export const stableVersionFormat=/^(0|[1-9]\d{0,7})(\.(0|[1-9]\d{0,7})){2}$/
+export function getDesktopDownload(platform: string, version=DESKTOP_APP_VERSION) {
+  if (platform !== "windows" && platform !== "mac") return null
+  const old=DESKTOP_DOWNLOADS[platform]
+  if(!stableVersionFormat.test(version)||version===DESKTOP_APP_VERSION)return old
+  const suffix=platform==="windows"?"win-x64.exe":"mac-universal.dmg"
+  const fileName=`Shitu-GEO-${version}-${suffix}`
+  return {...old,fileName,url:`https://github.com/Aiysae/geo-system-v1/releases/download/desktop-v${version}/${fileName}`}
 }

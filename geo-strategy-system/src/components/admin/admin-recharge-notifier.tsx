@@ -3,16 +3,17 @@
 import Link from "next/link"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
-import { Bell, ChevronRight, CreditCard, Handshake, X } from "lucide-react"
+import { Bell, ChevronRight, X } from "lucide-react"
+import { ModuleIcon } from "@/components/ui/module-icon"
+import type { MediaInbox } from "@/lib/premium-media/types"
 import type {
-  ManagedServiceNotification,
   ManagedServiceNotificationSnapshot,
 } from "@/lib/managed-service-notifications"
 import type {
   AdminRechargeNotificationSnapshot,
-  RechargeNotificationSummary,
 } from "@/lib/recharge-notifications"
 import { notifyDesktop } from "@/lib/desktop-runtime"
+import { useNotificationToasts } from "@/components/notifications/notification-toast-provider"
 
 const POLL_INTERVAL_MS = 20_000
 
@@ -23,10 +24,8 @@ export function AdminRechargeNotifier({
 }) {
   const [pendingCount, setPendingCount] = useState(0)
   const [managedCount, setManagedCount] = useState(0)
-  const [toast, setToast] = useState<RechargeNotificationSummary | null>(null)
-  const [managedToast, setManagedToast] = useState<ManagedServiceNotification | null>(null)
-  const [additionalCount, setAdditionalCount] = useState(0)
-  const [managedAdditionalCount, setManagedAdditionalCount] = useState(0)
+  const [media, setMedia] = useState<MediaInbox>({ pendingCount: 0, latest: null })
+  const { pushToasts } = useNotificationToasts("admin")
   const [open, setOpen] = useState(false)
   const [mounted, setMounted] = useState(false)
   const inFlightRef = useRef(false)
@@ -36,12 +35,15 @@ export function AdminRechargeNotifier({
     if (inFlightRef.current || document.visibilityState === "hidden") return
     inFlightRef.current = true
     try {
-      const [response, managedResponse] = await Promise.all([
-        fetch("/api/admin/recharge-notifications", { cache: "no-store", credentials: "same-origin" }),
-        fetch("/api/admin/managed-service-notifications", { cache: "no-store", credentials: "same-origin" }),
+      const [response, managedResponse, mediaSnapshot] = await Promise.all([
+        fetch("/api/admin/recharge-notifications", { cache: "no-store", credentials: "same-origin" }).catch(() => null),
+        fetch("/api/admin/managed-service-notifications", { cache: "no-store", credentials: "same-origin" }).catch(() => null),
+        fetch("/api/admin/premium/media?inbox=1", { cache: "no-store", credentials: "same-origin" })
+          .then(result => result.ok ? result.json() as Promise<MediaInbox> : null).catch(() => null),
       ])
-      if (!response.ok && !managedResponse.ok) return
-      const snapshot = response.ok
+      if (mediaSnapshot) setMedia(mediaSnapshot)
+      if (!response?.ok && !managedResponse?.ok) return
+      const snapshot = response?.ok
         ? await response.json() as AdminRechargeNotificationSnapshot
         : { pendingCount: 0, unread: [] }
       setPendingCount(Math.max(0, Number(snapshot.pendingCount) || 0))
@@ -49,8 +51,16 @@ export function AdminRechargeNotifier({
         .filter(item => !shownIdsRef.current.has(item.id))
       if (fresh.length > 0) {
         fresh.forEach(item => shownIdsRef.current.add(item.id))
-        setToast(fresh[0])
-        setAdditionalCount(Math.max(0, fresh.length - 1))
+        pushToasts(fresh.map(item => ({
+          id: `recharge:${item.id}`,
+          context: "积分充值",
+          title: "新的积分充值申请",
+          body: `${item.username || item.email || "新用户"} · ${item.packageName}`,
+          detail: `${typeof item.priceCents === "number" ? `¥${(item.priceCents / 100).toFixed(2)} · ` : ""}${item.credits} 积分`,
+          icon: <ModuleIcon module="quota" />,
+          href: `/admin/recharge#recharge-${encodeURIComponent(item.id)}`,
+          actionLabel: "立即审核",
+        })))
         void notifyDesktop({
           id: `admin-recharge:${fresh[0].id}`,
           title: "新的积分充值申请",
@@ -64,7 +74,7 @@ export function AdminRechargeNotifier({
           body: JSON.stringify({ requestIds: fresh.map(item => item.id) }),
         })
       }
-      const managedSnapshot = managedResponse.ok
+      const managedSnapshot = managedResponse?.ok
         ? await managedResponse.json() as ManagedServiceNotificationSnapshot
         : { unreadCount: 0, unread: [] }
       setManagedCount(Math.max(0, Number(managedSnapshot.unreadCount) || 0))
@@ -72,8 +82,16 @@ export function AdminRechargeNotifier({
         .filter(item => !shownIdsRef.current.has(item.id))
       if (freshManaged.length > 0) {
         freshManaged.forEach(item => shownIdsRef.current.add(item.id))
-        setManagedToast(freshManaged[0])
-        setManagedAdditionalCount(Math.max(0, freshManaged.length - 1))
+        pushToasts(freshManaged.map(item => ({
+          id: `service:${item.id}`,
+          context: "代运营服务",
+          title: item.type === "manual_payment_review" ? "代运营转账待核对" : item.type === "intake_submitted" ? "客户已提交项目资料" : "代运营订单支付成功",
+          body: `${item.username || item.email} · ${item.projectName || item.planName}`,
+          detail: `¥${(item.priceCents / 100).toLocaleString("zh-CN")}`,
+          icon: <ModuleIcon module="services" />,
+          href: `/admin/managed-services#managed-service-${encodeURIComponent(item.orderId)}`,
+          actionLabel: "进入服务订单",
+        })))
         const firstManaged = freshManaged[0]
         void notifyDesktop({
           id: `admin-service:${firstManaged.id}`,
@@ -97,7 +115,7 @@ export function AdminRechargeNotifier({
     } finally {
       inFlightRef.current = false
     }
-  }, [])
+  }, [pushToasts])
 
   useEffect(() => {
     const timer = window.setTimeout(() => setMounted(true), 0)
@@ -112,11 +130,13 @@ export function AdminRechargeNotifier({
       if (document.visibilityState === "visible") void poll()
     }
     window.addEventListener("focus", onFocus)
+    window.addEventListener("premium-media-accepted", onFocus)
     document.addEventListener("visibilitychange", onVisibility)
     return () => {
       window.clearTimeout(initial)
       window.clearInterval(interval)
       window.removeEventListener("focus", onFocus)
+      window.removeEventListener("premium-media-accepted", onFocus)
       document.removeEventListener("visibilitychange", onVisibility)
     }
   }, [poll])
@@ -125,13 +145,13 @@ export function AdminRechargeNotifier({
     ? "relative flex h-9 w-9 items-center justify-center rounded-lg border border-white/18 bg-white/8 text-white transition hover:bg-white/14"
     : "geo-utility-header-action relative flex h-10 w-10 items-center justify-center rounded-lg transition"
 
-  const totalCount = pendingCount + managedCount
+  const totalCount = pendingCount + managedCount + media.pendingCount
 
   return (
     <>
       <button
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={() => { setOpen(true); void poll() }}
         className={buttonClass}
         aria-label={totalCount > 0 ? `信息中心有 ${totalCount} 条待处理提醒` : "打开信息中心"}
         title={totalCount > 0 ? `信息中心 · ${totalCount} 条待处理` : "信息中心"}
@@ -178,12 +198,24 @@ export function AdminRechargeNotifier({
             </div>
             <div className="space-y-2 p-3">
               <Link
+                href={media.latest ? `/admin/premium/media?order=${media.latest.id}` : "/admin/premium/media"}
+                onClick={() => setOpen(false)}
+                className="flex min-h-16 items-center gap-3 rounded-md border border-slate-200 px-3 py-2.5 hover:border-blue-300 hover:bg-blue-50"
+              >
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center"><ModuleIcon module="media" className="h-8 w-8" /></span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-xs font-semibold text-slate-900">媒体订单{media.pendingCount > 0 && ` · ${media.pendingCount} 笔待接单`}</span>
+                  <span className="mt-0.5 block truncate text-[11px] text-slate-600">{media.latest?.title || "暂无待接订单"}</span>
+                </span>
+                <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
+              </Link>
+              <Link
                 href="/admin/recharge"
                 onClick={() => setOpen(false)}
                 className="flex min-h-16 items-center gap-3 rounded-md border border-slate-200 px-3 py-2.5 transition hover:border-[#91CAFF] hover:bg-[#F3F9FF]"
               >
                 <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-[#EAF5FF] text-[#0958D9]">
-                  <CreditCard className="h-4 w-4" />
+                  <ModuleIcon module="quota" className="h-8 w-8" />
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block text-xs font-semibold text-slate-900">积分充值审核</span>
@@ -204,7 +236,7 @@ export function AdminRechargeNotifier({
                 className="flex min-h-16 items-center gap-3 rounded-md border border-slate-200 px-3 py-2.5 transition hover:border-[#8CE8E1] hover:bg-[#F0FFFC]"
               >
                 <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-teal-50 text-teal-600">
-                  <Handshake className="h-4 w-4" />
+                  <ModuleIcon module="services" className="h-8 w-8" />
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block text-xs font-semibold text-slate-900">专业服务订单</span>
@@ -225,72 +257,6 @@ export function AdminRechargeNotifier({
         document.body,
       ) : null}
 
-      {managedToast ? (
-        <aside className="fixed right-3 top-16 z-[101] w-[calc(100vw-1.5rem)] max-w-sm overflow-hidden rounded-xl border border-[#B7D9FF] bg-white shadow-2xl shadow-[#0958D9]/20 sm:right-6 sm:top-20" role="status" aria-live="polite">
-          <div className="h-1 bg-gradient-to-r from-[#1677FF] via-[#00C8FF] to-[#13C2C2]" />
-          <div className="p-4"><div className="flex items-start gap-3"><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#EAF5FF] text-[#0958D9] ring-1 ring-[#B7DBFF]"><Handshake className="h-5 w-5" /></span><div className="min-w-0 flex-1"><div className="text-sm font-semibold text-slate-900">{managedToast.type === "manual_payment_review" ? "代运营转账待核对" : managedToast.type === "intake_submitted" ? "客户已提交项目资料" : "代运营订单支付成功"}</div><div className="mt-1 text-xs leading-5 text-slate-600">{managedToast.username || managedToast.email} · {managedToast.projectName || managedToast.planName}</div><div className="mt-1 font-mono text-xs font-semibold text-[#0958D9]">¥{(managedToast.priceCents / 100).toLocaleString("zh-CN")}</div>{managedAdditionalCount > 0 ? <div className="mt-1 text-[11px] text-amber-600">同时还有 {managedAdditionalCount} 条新提醒</div> : null}</div><button type="button" onClick={() => setManagedToast(null)} className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label="关闭代运营提醒"><X className="h-4 w-4" /></button></div><div className="mt-3 flex justify-end gap-2"><button type="button" onClick={() => setManagedToast(null)} className="rounded-lg px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100">稍后处理</button><Link href={`/admin/managed-services#managed-service-${encodeURIComponent(managedToast.orderId)}`} onClick={() => setManagedToast(null)} className="rounded-lg bg-gradient-to-r from-[#1677FF] to-[#00AEEA] px-3 py-2 text-xs font-semibold text-white">进入服务订单</Link></div></div>
-        </aside>
-      ) : null}
-
-      {toast && !managedToast ? (
-        <aside
-          className="fixed right-3 top-16 z-[100] w-[calc(100vw-1.5rem)] max-w-sm overflow-hidden rounded-xl border border-[#B7D9FF] bg-white shadow-2xl shadow-[#0958D9]/20 sm:right-6 sm:top-20"
-          role="status"
-          aria-live="polite"
-        >
-          <div className="h-1 bg-gradient-to-r from-[#1677FF] via-[#00C8FF] to-[#315EFB]" />
-          <div className="p-4">
-            <div className="flex items-start gap-3">
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#EAF5FF] text-[#0958D9] ring-1 ring-[#B7DBFF]">
-                <CreditCard className="h-5 w-5" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-semibold text-slate-900">
-                  新的积分充值申请
-                </div>
-                <div className="mt-1 text-xs leading-5 text-slate-600">
-                  {toast.username || toast.email || "新用户"} · {toast.packageName}
-                </div>
-                <div className="mt-1 font-mono text-xs font-semibold text-[#0958D9]">
-                  {typeof toast.priceCents === "number"
-                    ? `¥${(toast.priceCents / 100).toFixed(2)} · `
-                    : ""}
-                  {toast.credits} 积分
-                </div>
-                {additionalCount > 0 ? (
-                  <div className="mt-1 text-[11px] text-amber-600">
-                    同时还有 {additionalCount} 条新申请
-                  </div>
-                ) : null}
-              </div>
-              <button
-                type="button"
-                onClick={() => setToast(null)}
-                className="rounded-md p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
-                aria-label="关闭充值提醒"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="mt-3 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setToast(null)}
-                className="rounded-lg px-3 py-2 text-xs font-medium text-slate-600 transition hover:bg-slate-100"
-              >
-                稍后处理
-              </button>
-              <Link
-                href={`/admin/recharge#recharge-${encodeURIComponent(toast.id)}`}
-                onClick={() => setToast(null)}
-                className="rounded-lg bg-gradient-to-r from-[#1677FF] to-[#00AEEA] px-3 py-2 text-xs font-semibold text-white shadow-sm"
-              >
-                立即审核
-              </Link>
-            </div>
-          </div>
-        </aside>
-      ) : null}
     </>
   )
 }

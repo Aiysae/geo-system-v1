@@ -1,3 +1,4 @@
+import { handlePremiumContentRequest } from "@/lib/premium/content-request"
 import { NextRequest, NextResponse } from "next/server"
 import { buildAiChatUrl, getAiProviderRuntimeSetting } from "@/lib/ai-settings"
 import { hasAiCredentialCandidate } from "@/lib/ai-credential-router"
@@ -173,6 +174,9 @@ async function handler(req: NextRequest) {
     if (!profile) {
       return NextResponse.json({ error: "请提供客户资料" }, { status: 400 })
     }
+
+    const premium = await handlePremiumContentRequest(req, body, "keywordAdvantages")
+    if (premium) return premium
 
     const aiConfig = await getAiProviderRuntimeSetting("keywordStrategy")
     const url = buildAiChatUrl(aiConfig)

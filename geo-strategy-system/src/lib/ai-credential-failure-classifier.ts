@@ -99,6 +99,20 @@ export function classifyAiCredentialFailure(
     })
   }
 
+  // Baidu can return HTTP 401 for invalid_model with a valid API key.
+  // Restrict that failure to the model before interpreting the HTTP status.
+  if (/invalid_model|ModelNotOpen|has not activated.{0,30}model|model service not activated|model.{0,24}(?:not found|unavailable|does not exist)|模型.{0,12}(?:不存在|已下线|不可用)|unknown model/i.test(message)) {
+    return diagnosis({
+      failureClass: "model_unavailable",
+      scope: "model",
+      code: "MODEL_UNAVAILABLE",
+      message,
+      actionRequired: true,
+      retryable: false,
+      cooldownMs: 12 * HOUR,
+    })
+  }
+
   if (/HTTP\s*401|invalid.{0,12}(?:api.)?key|unauthorized|鉴权失败|认证失败|key.{0,8}(?:失效|无效)/i.test(message)) {
     return diagnosis({
       failureClass: "authentication",
@@ -122,18 +136,6 @@ export function classifyAiCredentialFailure(
       actionRequired: true,
       retryable: false,
       cooldownMs: 6 * HOUR,
-    })
-  }
-
-  if (/ModelNotOpen|has not activated.{0,30}model|model service not activated|model.{0,24}(?:not found|unavailable|does not exist)|模型.{0,12}(?:不存在|已下线|不可用)|unknown model/i.test(message)) {
-    return diagnosis({
-      failureClass: "model_unavailable",
-      scope: "model",
-      code: "MODEL_UNAVAILABLE",
-      message,
-      actionRequired: true,
-      retryable: false,
-      cooldownMs: 12 * HOUR,
     })
   }
 

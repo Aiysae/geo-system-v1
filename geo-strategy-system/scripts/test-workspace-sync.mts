@@ -192,6 +192,22 @@ try {
   })
   assert.equal(idempotent?.versions.penetration, 1, "stale idempotent writes must not conflict")
 
+  const withPersonas = await patchWorkspaceClient({
+    userId: "user-a", clientId: client.id, expectedVersions: penetrationUpdated!.versions, unsetFields: [],
+    patch: { knowledgeBase: { ...created.client.knowledgeBase!, audiencePersonas: [{
+      id: "p1", name: "采购负责人", avatar: "procurement", status: "confirmed",
+      context: "", needs: "交期", criteria: "", source: "采购访谈",
+    }] } },
+  })
+  const legacyKnowledge = { ...withPersonas!.client.knowledgeBase!, summary: "来自旧版客户端的修改" }
+  delete legacyKnowledge.audiencePersonas
+  const fromLegacyClient = await patchWorkspaceClient({
+    userId: "user-a", clientId: client.id, expectedVersions: withPersonas!.versions, unsetFields: [],
+    patch: { knowledgeBase: legacyKnowledge },
+  })
+  assert.equal(fromLegacyClient?.client.knowledgeBase?.summary, legacyKnowledge.summary)
+  assert.deepEqual(fromLegacyClient?.client.knowledgeBase?.audiencePersonas, withPersonas!.client.knowledgeBase!.audiencePersonas)
+
   await assert.rejects(
     patchWorkspaceClient({
       userId: "user-a",

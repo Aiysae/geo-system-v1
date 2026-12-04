@@ -1,22 +1,20 @@
 import type { Metadata } from "next"
 import Image from "next/image"
 import Link from "next/link"
+import type { ComponentType } from "react"
 import {
   ArrowRight,
-  Bot,
   BookOpenCheck,
   CircleHelp,
-  Clock3,
-  Database,
-  FileText,
   ListChecks,
   MessageSquareText,
   ShieldCheck,
   UserRoundCog,
-  UsersRound,
   WalletCards,
+  type LucideProps,
 } from "lucide-react"
 import SiteFooter from "@/components/site-footer"
+import { MODULE_ICONS } from "@/components/ui/module-icon"
 
 const SITE_URL = "https://shitugeo.top"
 const UPDATED_AT = "2026-08-18"
@@ -31,6 +29,7 @@ const modules = [
   {
     workflow: "insight",
     id: "module-penetration",
+    icon: MODULE_ICONS.penetration,
     title: "渗透率情报",
     purpose: "用多个 AI 模型独立联网回答同一批真实问题，查看品牌或个人 IP 的提及、竞品、信源和可见度。",
     prepare: "客户名称、品牌别名或人物姓名、行业、竞品线索，以及用户真实会搜索的疑问句。",
@@ -42,6 +41,7 @@ const modules = [
   {
     workflow: "insight",
     id: "module-research",
+    icon: MODULE_ICONS.research,
     title: "独立调研",
     purpose: "强制读取可访问的公开网页，围绕客户、行业与竞争环境形成可追溯研究。",
     prepare: "明确调研对象、行业、区域、业务范围、已知竞品和希望回答的关键问题。",
@@ -53,6 +53,7 @@ const modules = [
   {
     workflow: "assessment",
     id: "module-diagnosis",
+    icon: MODULE_ICONS.diagnosis,
     title: "AI 诊断",
     purpose: "检查网站和品牌资料是否容易被 AI 发现、理解、引用和验证。",
     prepare: "一个公网可以打开的网站地址；若有改版计划，同时准备目标页面和业务重点。",
@@ -64,6 +65,7 @@ const modules = [
   {
     workflow: "assessment",
     id: "module-difficulty",
+    icon: MODULE_ICONS.difficulty,
     title: "难度测评",
     purpose: "评估进入目标行业和区域后，建立 AI 稳定提及所需的竞争难度、周期、内容量与预算。",
     prepare: "行业、目标区域、目标主体、网站、客单价、毛利、复购与行业合规敏感程度。",
@@ -75,6 +77,7 @@ const modules = [
   {
     workflow: "strategy",
     id: "module-keyword",
+    icon: MODULE_ICONS.keyword,
     title: "关键词策略",
     purpose: "把客户资料转成可执行的关键词、用户疑问句、优势匹配和平台发布策略。",
     prepare: "客户基础资料、产品或服务、目标用户、真实优势、痛点场景、竞品和已有检测信源。",
@@ -86,6 +89,7 @@ const modules = [
   {
     workflow: "content",
     id: "module-article",
+    icon: MODULE_ICONS.article,
     title: "文章生成",
     purpose: "根据客户知识资料、疑问句、优势和文章方法生成或改写可交付内容。",
     prepare: "文章目标、目标平台、疑问句、匹配优势、推荐品牌、必要竞品和经过确认的客户资料。",
@@ -97,6 +101,7 @@ const modules = [
   {
     workflow: "feedback",
     id: "module-feedback",
+    icon: MODULE_ICONS.feedback,
     title: "执行反馈",
     purpose: "持续记录已经完成的发布、优化、检测和沟通动作，形成客户可核验的周报与月报。",
     prepare: "正式执行起止日期、负责人、阶段目标，以及每天完成动作的标题、网址和证据。",
@@ -108,11 +113,11 @@ const modules = [
 ]
 
 const workflows = [
-  { id: "insight", title: "情报洞察", purpose: "先看清 AI 可见度、行业事实和竞争格局。" },
-  { id: "assessment", title: "诊断评估", purpose: "判断网站基础、执行难度、周期与预算。" },
-  { id: "strategy", title: "策略规划", purpose: "把资料和证据转成策略报告、疑问句和发布规划；三者可以分别单独使用，不必按顺序做完。" },
-  { id: "content", title: "内容生产", purpose: "按任务、平台和方法论生成或改写内容。" },
-  { id: "feedback", title: "执行复盘", purpose: "记录动作、对比效果并向客户持续反馈。" },
+  { id: "insight", icon: MODULE_ICONS.penetration, title: "情报洞察", purpose: "先看清 AI 可见度、行业事实和竞争格局。" },
+  { id: "assessment", icon: MODULE_ICONS.diagnosis, title: "诊断评估", purpose: "判断网站基础、执行难度、周期与预算。" },
+  { id: "strategy", icon: MODULE_ICONS.keyword, title: "策略规划", purpose: "把资料和证据转成策略报告、疑问句和发布规划；三者可以分别单独使用，不必按顺序做完。" },
+  { id: "content", icon: MODULE_ICONS.article, title: "内容生产", purpose: "按任务、平台和方法论生成或改写内容。" },
+  { id: "feedback", icon: MODULE_ICONS.feedback, title: "执行复盘", purpose: "记录动作、对比效果并向客户持续反馈。" },
 ] as const
 
 const rolePaths = [
@@ -213,6 +218,7 @@ const toc = [
   ["about", "网站说明"],
   ["roles", "按身份开始"],
   ["quick-start", "快速开始"],
+  ["premium-start", "高级版首次使用"],
   ["modules", "五段业务工作流"],
   ["knowledge", "客户资料库"],
   ["accounts", "客户与团队"],
@@ -229,7 +235,7 @@ export default function HelpPage() {
       <header className="border-b border-white/12 bg-[#001D66] text-white">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 md:px-8">
           <Link href="/" className="flex items-center gap-3" aria-label="返回势途 GEO 首页">
-            <Image src="/brand/shitu-lockup-transparent-v2.png" alt="势途 GEO" width={180} height={54} className="h-9 w-auto rounded-md bg-white object-contain px-1.5" priority />
+            <Image src="/brand/shitu-lockup-transparent-v2.png" alt="势途 GEO" width={180} height={54} className="h-9 w-auto rounded-md bg-white object-contain px-1.5" priority unoptimized />
             <span className="hidden text-xs font-semibold text-white/70 sm:block">帮助中心</span>
           </Link>
           <Link href="/workspace" className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-white px-3 text-xs font-semibold text-[#0958D9] transition hover:bg-cyan-50">进入工作台<ArrowRight className="h-4 w-4" /></Link>
@@ -241,7 +247,7 @@ export default function HelpPage() {
         <div className="relative mx-auto max-w-7xl px-4 py-14 md:px-8 md:py-18">
           <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-white/14 ring-1 ring-white/25"><CircleHelp className="h-5 w-5" /></div>
           <p className="mt-6 text-xs font-semibold text-cyan-100">势途 GEO 使用说明</p>
-          <h1 className="mt-2 max-w-3xl text-3xl font-bold leading-tight sm:text-4xl">从创建客户到交付报告，找到每一步怎么做</h1>
+          <h1 className="geo-display-title mt-2 max-w-3xl text-3xl font-bold leading-tight sm:text-4xl">从创建客户到交付报告，找到每一步怎么做</h1>
           <p className="mt-4 max-w-2xl text-sm leading-7 text-blue-50/78">这里说明每个功能能解决什么问题、如何开始，以及结果应该去哪里查看。更新时间：{UPDATED_AT}</p>
         </div>
       </section>
@@ -280,20 +286,31 @@ export default function HelpPage() {
             <div className="mt-4 border-l-2 border-[#13C2C2] bg-[#EDFFFC] px-4 py-3 text-xs leading-6 text-[#38536E]">建议先用少量真实问题走完整流程，确认客户资料和结果结构后再扩大任务量。大量任务提交后可离开页面，不需要停留等待。</div>
           </HelpSection>
 
-          <HelpSection id="modules" icon={FileText} title="五段业务工作流">
+          <HelpSection id="premium-start" icon={WalletCards} title="高级版首次使用">
+            <ol className="list-decimal space-y-2 pl-5 text-sm leading-6 text-slate-700">
+              <li>在客户电脑打开服务入口，用合同开通的主账号登录。需要桌面入口时使用浏览器的「安装应用」或「添加到程序坞」，安装后重新打开。</li>
+              <li>在势途 GEO 工作台切换到签约品牌，打开左侧「媒体与额度 → 品牌额度与记录」，核对初始 60,000 算力积分、200 条新闻及 7,200 条商业额度，保存到账记录。</li>
+              <li>在品牌资料库上传企业简介、产品和资质，审核勾选后入库。进入文章创作生成首稿，再到品牌账单核对每项消耗。</li>
+              <li>文章核对后可直接进入「媒体投放与回执」选择已保存稿件和栏目，在订单详情查看见刊链接或退稿原因；使用自有媒体账号时，在「内容分发」绑定账号并安排发布。</li>
+              <li>在「企业资料与问答」确认可公开的资料，再进入「官网运营」或「员工名片」配置对外服务；在「数据与词库」核对效果与线索。各入口沿用当前品牌，切换品牌后再继续操作。</li>
+              <li>发现账号、功能或到账缺项，可在收到交付通知后 3 个工作日内联系售后（微信 shituGEO），注明品牌和订单号。运营按约在 3 个工作日内响应并给出方案。</li>
+            </ol>
+          </HelpSection>
+
+          <HelpSection id="modules" icon={MODULE_ICONS.overview} title="五段业务工作流">
             <div className="space-y-8">
               {workflows.map((workflow, workflowIndex) => (
                 <section key={workflow.id} className="border-t border-[#D9E8F7] pt-6">
                   <div className="mb-2 flex items-baseline gap-3">
                     <span className="font-mono text-[10px] font-bold text-[#00AEEA]">{String(workflowIndex + 1).padStart(2, "0")}</span>
-                    <h3 className="text-lg font-bold text-[#0B2F5B]">{workflow.title}</h3>
+                    <h3 className="flex items-center gap-2 text-lg font-bold text-[#0B2F5B]"><workflow.icon className="h-5 w-5" />{workflow.title}</h3>
                   </div>
                   <p className="mb-3 text-xs leading-6 text-slate-500">{workflow.purpose}</p>
                   <div className="divide-y divide-[#D9E8F7] border-y border-[#D9E8F7]">
                     {modules.filter(module => module.workflow === workflow.id).map(module => (
                       <section key={module.id} id={module.id} className="scroll-mt-20 py-6">
                         <div className="grid gap-5 lg:grid-cols-[180px_1fr]">
-                          <div><h4 className="text-base font-bold text-[#163B66]">{module.title}</h4><p className="mt-2 text-xs leading-6 text-slate-500">{module.purpose}</p></div>
+                          <div><h4 className="flex items-center gap-2 text-base font-bold text-[#163B66]"><module.icon className="h-4 w-4" />{module.title}</h4><p className="mt-2 text-xs leading-6 text-slate-500">{module.purpose}</p></div>
                           <div>
                             <div className="mb-4 rounded-md bg-[#F7FAFD] px-4 py-3 text-xs leading-6 text-slate-600"><strong className="text-[#163B66]">开始前准备：</strong>{module.prepare}</div>
                             <ol className="grid gap-2 sm:grid-cols-2">{module.steps.map((step, stepIndex) => <li key={step} className="flex gap-2 text-sm leading-6 text-slate-700"><span className="font-mono text-[10px] font-bold text-[#1677FF]">{stepIndex + 1}.</span>{step}</li>)}</ol>
@@ -312,7 +329,7 @@ export default function HelpPage() {
             </div>
           </HelpSection>
 
-          <HelpSection id="knowledge" icon={Database} title="客户资料库">
+          <HelpSection id="knowledge" icon={MODULE_ICONS.knowledge} title="客户资料库">
             <p>资料库是客户长期事实的统一来源，不是把所有文件原样塞给模型。系统会先解析文件，生成待确认的候选资料；只有人工确认后的内容才进入正式资料库。</p>
             <TextRows items={[
               ["建议上传", "品牌介绍、产品与服务、真实优势、参数、资质、案例、目标用户、常见问题、官网资料和可验证来源。支持文档与表格批量解析。"],
@@ -323,7 +340,7 @@ export default function HelpPage() {
             ]} />
           </HelpSection>
 
-          <HelpSection id="accounts" icon={UsersRound} title="客户与团队">
+          <HelpSection id="accounts" icon={MODULE_ICONS.team} title="客户与团队">
             <TextRows items={[
               ["我的客户", "每个客户独立保存品牌或个人 IP、资料、问题、策略和历史结果。新增后会立即出现在列表；切换前确认顶部客户名称。"],
               ["品牌与个人 IP", "创建时选择主体类型。个人 IP 会按姓名、职业、机构、专长和地区识别同行，不会套用普通品牌竞品逻辑。"],
@@ -333,7 +350,7 @@ export default function HelpPage() {
             ]} />
           </HelpSection>
 
-          <HelpSection id="tasks" icon={Clock3} title="任务与数据">
+          <HelpSection id="tasks" icon={MODULE_ICONS.tasks} title="任务与数据">
             <TextRows items={[
               ["后台任务", "任务提交成功后可以切换模块、客户或账号；任务会继续执行，完成后进入消息中心和任务中心。"],
               ["输入草稿", "同一设备会按客户保留尚未提交的输入。切换客户时不会把 A 客户的内容带到 B 客户。"],
@@ -356,7 +373,7 @@ export default function HelpPage() {
             ]} />
           </HelpSection>
 
-          <HelpSection id="agent-access" icon={Bot} title="Agent 接入">
+          <HelpSection id="agent-access" icon={MODULE_ICONS.agent} title="Agent 接入">
             <div className="rounded-lg bg-[linear-gradient(120deg,#001D66,#0958D9_58%,#00AEEA)] p-5 text-white sm:p-6">
               <div className="grid gap-5 sm:grid-cols-[1fr_auto] sm:items-center">
                 <div><h3 className="text-lg font-bold">让 Agent 按授权客户直接执行 GEO 工作流</h3><p className="mt-2 text-xs leading-6 text-blue-50/80">支持 Codex、Claude、Cursor、通用 MCP、CLI 和 OpenAPI。任务沿用网页端权限、积分、联网规则、质量检查和云端历史。</p></div>
@@ -377,7 +394,7 @@ export default function HelpPage() {
           </HelpSection>
 
           <section className="flex flex-col gap-4 border-t border-[#C9DDF4] py-8 sm:flex-row sm:items-center sm:justify-between">
-            <div><h2 className="text-lg font-bold text-[#0B2F5B]">先体验，再正式开始</h2><p className="mt-1 text-xs leading-6 text-slate-500">新手教程不会等待真实模型，可以快速走完一次完整流程。</p></div>
+            <div><h2 className="geo-display-title text-lg font-bold text-[#0B2F5B]">先体验，再正式开始</h2><p className="mt-1 text-xs leading-6 text-slate-500">新手教程不会等待真实模型，可以快速走完一次完整流程。</p></div>
             <div className="flex gap-2"><Link href="/workspace/tutorial?manual=1" className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-[#91CAFF] bg-white px-4 text-xs font-semibold text-[#0958D9]">体验教程</Link><Link href="/workspace" className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#1677FF] to-[#00AEEA] px-4 text-xs font-semibold text-white">进入工作台<ArrowRight className="h-4 w-4" /></Link></div>
           </section>
         </article>
@@ -387,8 +404,8 @@ export default function HelpPage() {
   )
 }
 
-function HelpSection({ id, icon: Icon, title, children }: { id: string; icon: typeof CircleHelp; title: string; children: React.ReactNode }) {
-  return <section id={id} className="scroll-mt-20"><div className="mb-5 flex items-center gap-3"><span className="flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-to-br from-[#1677FF] to-[#00AEEA] text-white shadow-sm"><Icon className="h-4 w-4" /></span><h2 className="text-xl font-bold text-[#0B2F5B]">{title}</h2></div><div className="space-y-3 text-sm leading-7 text-slate-600">{children}</div></section>
+function HelpSection({ id, icon: Icon, title, children }: { id: string; icon: ComponentType<LucideProps>; title: string; children: React.ReactNode }) {
+  return <section id={id} className="scroll-mt-20"><div className="mb-5 flex items-center gap-3"><span className="flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-to-br from-[#1677FF] to-[#00AEEA] text-white shadow-sm"><Icon className="h-4 w-4" /></span><h2 className="geo-display-title text-xl font-bold text-[#0B2F5B]">{title}</h2></div><div className="space-y-3 text-sm leading-7 text-slate-600">{children}</div></section>
 }
 
 function TextRows({ items }: { items: Array<[string, string]> }) {

@@ -1,12 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
-import {
-  acquireJobRequest,
-  jobIdFromRequest,
-  normalizeJobRequestId,
-  releaseJobRequestClaim,
-  type JobRequestClaim,
-} from "@/lib/job-request-idempotency"
-import { getPenetrationJob } from "@/lib/penetration/jobs"
+import { normalizeJobRequestId } from "@/lib/job-request-idempotency"
+import { PremiumStoreError } from "@/lib/premium/store"
 import {
   PenetrationJobSubmissionError,
   submitPenetrationJob,
@@ -19,29 +13,12 @@ export const maxDuration = 60
 export const dynamic = "force-dynamic"
 
 export async function POST(req: NextRequest) {
-  let requestClaim: JobRequestClaim | null = null
   try {
     const userGuard = await requireUserId()
     if (!userGuard.ok) return userGuard.response
 
     const body = await req.json()
     const requestId = normalizeJobRequestId(body.requestId)
-    const jobId = jobIdFromRequest("pjob", userGuard.userId, requestId)
-    const acquired = await acquireJobRequest({
-      namespace: "penetration",
-      ownerUserId: userGuard.userId,
-      requestId,
-      existingJobId: jobId,
-      loadExisting: id => getPenetrationJob(id, userGuard.userId),
-    })
-    if (acquired.status === "existing") {
-      return NextResponse.json(acquired.job, { status: 202 })
-    }
-    if (acquired.status === "pending") {
-      return NextResponse.json({ error: "检测任务正在创建，系统会自动重试" }, { status: 409 })
-    }
-    requestClaim = acquired.claim
-
     const result = await submitPenetrationJob({
       actorUserId: userGuard.userId,
       clientId: body.clientId,
@@ -63,11 +40,9 @@ export async function POST(req: NextRequest) {
       samplesPerQuestion: body.samplesPerQuestion,
       origin: "manual",
     })
-    await releaseJobRequestClaim(requestClaim)
-    requestClaim = null
     return NextResponse.json(result.job, { status: 202 })
   } catch (error) {
-    await releaseJobRequestClaim(requestClaim)
+    if (error instanceof PremiumStoreError) return NextResponse.json({ error: error.message, code: error.code }, { status: error.status })
     const status = error instanceof PenetrationJobSubmissionError
       ? error.status
       : isOperationAccessError(error)

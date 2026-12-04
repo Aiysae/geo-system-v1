@@ -141,6 +141,16 @@ export const FEATURE_PRICES = {
     credits: 1,
     unitLabel: "张",
   },
+  imageTextGeneration: {
+    label: "图文生成",
+    credits: 5,
+    unitLabel: "组",
+  },
+  imageTextImage: {
+    label: "图文配图",
+    credits: 1,
+    unitLabel: "张",
+  },
   articleRewrite: {
     label: "文章生成 · 文章改写",
     credits: 8,

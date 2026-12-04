@@ -1,3 +1,4 @@
+import { seedPenetrationSearchAccount } from "./fixtures/penetration-search-account.mjs"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
@@ -28,6 +29,7 @@ const {
 } = await import("../src/lib/penetration/wave-scheduler")
 
 try {
+  await seedPenetrationSearchAccount("v3-test")
   for (let account = 1; account <= 3; account++) {
     const credential = await saveAiCredential({
       vendor: "qwen",

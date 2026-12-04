@@ -3,7 +3,6 @@ import "server-only"
 import { randomUUID } from "crypto"
 import { Queue, type ConnectionOptions, type JobsOptions } from "bullmq"
 import { kv } from "@/lib/kv"
-import type { TaskCenterSource } from "@/types/task-center"
 
 export type DurableTaskSource =
   | "penetration"
@@ -14,6 +13,8 @@ export type DurableTaskSource =
   | "contentProduction"
   | "articleMedia"
   | "report"
+  | "geoWorkflow"
+  | "workspaceAssistant"
 
 export type DurableTaskQueueLane =
   | "penetration"
@@ -107,6 +108,8 @@ const MIGRATED_SOURCES = new Set<DurableTaskSource>([
   "contentProduction",
   "articleMedia",
   "report",
+  "geoWorkflow",
+  "workspaceAssistant",
 ])
 
 function queueBackend(): "bullmq" | "local" {
@@ -131,7 +134,7 @@ export function durableTaskQueueLane(
   source: DurableTaskSource,
 ): DurableTaskQueueLane {
   if (source === "penetration") return "penetration"
-  if (source === "report" || source === "articleMedia") return "utility"
+  if (source === "report" || source === "articleMedia" || source === "geoWorkflow" || source === "workspaceAssistant") return "utility"
   return "generation"
 }
 
@@ -623,16 +626,7 @@ export async function removeDurableTaskWorkerHeartbeat(
 }
 
 export function isDurableTaskSource(value: unknown): value is DurableTaskSource {
-  return [
-    "penetration",
-    "difficulty",
-    "background",
-    "question",
-    "articleBatch",
-    "contentProduction",
-    "articleMedia",
-    "report",
-  ].includes(String(value) as TaskCenterSource)
+  return MIGRATED_SOURCES.has(value as DurableTaskSource)
 }
 
 export async function closeDurableTaskQueue(): Promise<void> {

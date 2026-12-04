@@ -11,6 +11,8 @@ import type * as MediaModule from "../../../src/lib/article-media/assets"
 import type * as ServiceModule from "../../../src/lib/local-publishing/service"
 import type * as TeamModule from "../../../src/lib/team-store"
 import type * as RunModule from "../../../src/lib/content-production/store"
+import type * as ImageTextStore from "../../../src/lib/image-text/store"
+import type { PublishingArticle, PublishingSnapshot } from "../../../src/lib/local-publishing/types"
 import type { ContentProductionRun } from "../../../src/types/content-production"
 
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "geo-production-import-"))
@@ -30,14 +32,16 @@ process.env.CONTENT_PRODUCTION_STORE = "file"
 process.env.CONTENT_PRODUCTION_FILE = path.join(directory, "production-runs.json")
 process.env.LOCAL_PUBLISHER_DATA_DIR = path.join(directory, "publishing")
 process.env.GEO_LOCAL_PUBLISHING = "1"
+delete process.env.LOCAL_PUBLISHER_SOCKET
 const require = createRequire(import.meta.url)
-const { importProductionArticles, listProductionImportSources } = require("../../../src/lib/local-publishing/production-import.ts") as typeof ImportModule
+const { importProductionArticles, importImageTextForPublishing, listProductionImportSources } = require("../../../src/lib/local-publishing/production-import.ts") as typeof ImportModule
 const { createWorkspaceClient } = require("../../../src/lib/workspace-store.ts") as typeof WorkspaceModule
 const { createStoredArticleBatchInput, saveStoredArticleBatch } = require("../../../src/lib/article-batches/store.ts") as typeof BatchModule
 const { createArticleMediaAsset } = require("../../../src/lib/article-media/assets.ts") as typeof MediaModule
 const { publishingService } = require("../../../src/lib/local-publishing/service.ts") as typeof ServiceModule
 const { createTeam, saveTeamMember, saveTeamClientShare } = require("../../../src/lib/team-store.ts") as typeof TeamModule
 const { createContentProductionRun } = require("../../../src/lib/content-production/store.ts") as typeof RunModule
+const { saveImageTextItem, imageTextItemId } = require("../../../src/lib/image-text/store.ts") as typeof ImageTextStore
 const now = new Date().toISOString()
 try {
   for (const owner of ["import-one", "import-other"]) await createWorkspaceClient(owner, {
@@ -124,7 +128,85 @@ try {
   assert.equal((await importProductionArticles("import-team-exporter", { kind: "production_run", runId: run.id, clientId: current.clientId, teamId: team.id, itemIds: ["production-item"] })).reused, 1)
   const sharedState = await publishingService().request("import-team-exporter", "state") as { tasks: unknown[] }
   assert.equal(sharedState.tasks.length, 0, "shared import must not submit platform tasks")
-  console.log("Production import tests passed: ownership, current/batch/shared-run imports, source versions, private image copies, deduplication, no publishing tasks.")
+
+  const renderedAssets: Awaited<ReturnType<typeof createArticleMediaAsset>>[] = []
+  for (const [index, color] of ["#123456", "#3b7a21", "#ca3f2a"].entries()) {
+    renderedAssets.push(await createArticleMediaAsset({ ownerUserId: "import-one", clientId: current.clientId,
+      originalName: `图文成品-${index + 1}.png`, buffer: await sharp({ create: { width: 30 + index * 3, height: 40 + index * 4, channels: 3, background: color } }).png().toBuffer() }))
+  }
+  const pages = [2, 0, 1].map(index => ({ id: `page-${index}`, kind: "capability" as const, title: `第 ${index + 1} 页`, summary: "测试摘要", bullets: [], renderedAssetId: renderedAssets[index].id }))
+  const imageText: ImageTextStore.StoredImageTextItem = {
+    id: imageTextItemId("import-one", "image-text-import-fixture"), clientId: current.clientId,
+    dataOwnerUserId: "import-one", createdByUserId: "import-one", billingUserId: "import-one",
+    requestId: "image-text-import-fixture", inputDigest: "fixture", imageActors: {}, imageTasks: [],
+    topic: "顺序与封面验收", settings: { mode: "single", modelProvider: "qwen", model: "fixture", imageModel: "z-image-turbo", extraRequirements: "" },
+    status: "succeeded", version: 1, renderedVersion: 1, assetIds: renderedAssets.map(asset => asset.id),
+    document: { mode: "single", title: "图文发布标题", caption: "第一段发布文案。\n\n第二段保留换行与 <文字>。", tags: ["标签甲", "标签乙"],
+      brandName: "验收品牌", topic: "顺序与封面验收", year: 2026, accentColor: "#D98E2B", pages, coverPageId: "page-0" },
+    createdAt: now, updatedAt: now,
+  }
+  await saveImageTextItem(imageText)
+  await assert.rejects(() => importImageTextForPublishing("import-other", imageText.id, 1), /无权|不存在/)
+  await assert.rejects(() => importImageTextForPublishing("import-one", imageText.id, undefined), /版本/)
+  const [imageImport, concurrentImport] = await Promise.all([
+    importImageTextForPublishing("import-one", imageText.id, 1),
+    importImageTextForPublishing("import-one", imageText.id, 1),
+  ])
+  assert.deepEqual([imageImport.status, concurrentImport.status].sort(), ["created", "existing"])
+  assert.equal(imageImport.articleId, concurrentImport.articleId)
+  assert.equal(imageImport.article.metadata?.contentType, "imageText")
+  assert.equal(imageImport.article.markdown, imageText.document!.caption)
+  assert.deepEqual(imageImport.article.metadata?.tags, imageText.document!.tags)
+  assert.equal(imageImport.article.metadata?.source?.itemId, imageText.id)
+  assert.equal(imageImport.article.metadata?.source?.version, "1")
+  const imageState = await publishingService().request("import-one", "state") as PublishingSnapshot
+  const importedIds = imageImport.article.metadata!.assetIds!
+  assert.deepEqual(importedIds.map(id => imageState.assets.find(asset => asset.id === id)?.name), [2, 0, 1].map(index => renderedAssets[index].originalName))
+  assert.equal(imageImport.article.metadata?.coverAssetId, importedIds[1], "cover is independent of page order")
+  const publishUrl = new URL(imageImport.url, "http://localhost")
+  assert.equal(publishUrl.searchParams.get("article"), imageImport.articleId)
+  assert.equal(publishUrl.searchParams.get("compose"), "1")
+  assert.equal(publishUrl.searchParams.get("tab"), "tasks")
+  assert.equal(publishUrl.searchParams.get("clientId"), imageText.clientId)
+  const firstCaption = imageText.document!.caption
+  imageText.version = 2
+  imageText.renderedVersion = undefined
+  imageText.document = { ...imageText.document!, caption: "新版本的发布文案。", pages: [...pages].reverse(), coverPageId: "page-1" }
+  await saveImageTextItem(imageText)
+  await assert.rejects(() => importImageTextForPublishing("import-one", imageText.id, 1), /新修改/)
+  await assert.rejects(() => importImageTextForPublishing("import-one", imageText.id, 2), /排版/)
+  imageText.renderedVersion = 2
+  await saveImageTextItem(imageText)
+  const imageVersion = await importProductionArticles("import-one", { kind: "imageText", itemId: imageText.id, version: 2 })
+  assert.equal(imageVersion.results[0].status, "new_version")
+  assert.notEqual(imageVersion.articleIds[0], imageImport.articleId)
+  assert.deepEqual(imageVersion.articles[0].metadata?.assetIds, [...importedIds].reverse())
+  assert.equal(imageVersion.articles[0].metadata?.coverAssetId, importedIds[2])
+  const afterImageVersion = await publishingService().request("import-one", "state") as PublishingSnapshot
+  assert.equal(afterImageVersion.assets.length, imageState.assets.length, "new versions must reuse unchanged private image copies")
+  const retained = await publishingService().request("import-one", "article.get", { id: imageImport.articleId }) as PublishingArticle
+  assert.equal(retained.markdown, firstCaption, "new source versions must leave the old publishing snapshot intact")
+  assert.deepEqual(retained.metadata?.assetIds, importedIds)
+  assert.equal(afterImageVersion.tasks.length, 0)
+
+  const sharedImageText = { ...imageText, id: imageTextItemId("import-team-writer", "image-text-shared-fixture"), teamId: team.id }
+  await saveImageTextItem(sharedImageText)
+  await assert.rejects(() => importImageTextForPublishing("import-team-viewer", sharedImageText.id, 2), /权限|导出/)
+  await assert.rejects(() => importImageTextForPublishing("import-team-outsider", sharedImageText.id, 2), /无权|共享/)
+  const sharedImageImport = await importImageTextForPublishing("import-team-exporter", sharedImageText.id, 2)
+  assert.equal(new URL(sharedImageImport.url, "http://localhost").searchParams.get("teamId"), team.id)
+  assert.notDeepEqual(sharedImageImport.article.metadata?.assetIds, importedIds, "each publisher owns their local private asset copies")
+  assert.equal((await publishingService().request("import-team-exporter", "state") as PublishingSnapshot).tasks.length, 0)
+
+  const foreign = await createArticleMediaAsset({ ownerUserId: "import-one", clientId: "another-client", originalName: "其他客户.png",
+    buffer: await sharp({ create: { width: 90, height: 120, channels: 3, background: "#8899aa" } }).png().toBuffer() })
+  imageText.version = 3
+  imageText.renderedVersion = 3
+  imageText.document = { ...imageText.document!, pages: [{ ...pages[0], renderedAssetId: foreign.id }], coverPageId: pages[0].id }
+  await saveImageTextItem(imageText)
+  await assert.rejects(() => importImageTextForPublishing("import-one", imageText.id, 3), /不属于当前客户/)
+  assert.equal((await publishingService().request("import-one", "state") as PublishingSnapshot).assets.length, imageState.assets.length)
+  console.log("Production import tests passed: article/shared-run regression; image-text permissions, concurrent/version deduplication, ordered images, cover/caption/tags, asset reuse, immutable old content, direct plan URL, no publishing tasks.")
 } finally {
   const service = publishingService()
   if (service.watchdog) clearInterval(service.watchdog)

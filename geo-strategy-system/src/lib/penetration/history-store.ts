@@ -51,6 +51,7 @@ export type PenetrationHistoryListFilters = {
   days?: number
   page?: number
   pageSize?: number
+  includeRerunReportScope?: boolean
 }
 
 type StoredFileRecord = PenetrationHistoryRecord & {
@@ -73,6 +74,7 @@ type HistoryRow = {
   source: PenetrationHistorySource
   request_snapshot?: PenetrationHistoryRequestSnapshot
   summary: PenetrationHistoryRecord["summary"]
+  rerun_report_scope?: PenetrationHistoryListItem["rerunReportScope"] | null
   dashboard_snapshot?: PenetrationHistoryRecord["dashboard"]
   result?: PenetrationResult | null
   error?: string | null
@@ -253,7 +255,7 @@ export async function listPenetrationHistoryRecords(
     const offset = (normalized.page - 1) * normalized.pageSize
     const items = filtered
       .slice(offset, offset + normalized.pageSize)
-      .map(toListItem)
+      .map(record => toListItem(record, normalized.includeRerunReportScope))
     return {
       items,
       page: normalized.page,
@@ -527,9 +529,22 @@ async function listPostgresRecords(
   const total = Number(countResult.rows[0]?.count || 0)
   const offset = (filters.page - 1) * filters.pageSize
   const listValues = [...values, filters.pageSize, offset]
+  // Project only the coverage needed by report options. Older reruns predate questionStats.
+  const scopeColumn = filters.includeRerunReportScope ? `,
+    CASE WHEN operation IN ('model_rerun', 'question_rerun') AND result IS NOT NULL THEN
+      jsonb_build_object(
+        'models', jsonb_path_query_array(result, '$.aggregated.perModelRate[*].model'),
+        'questions', CASE WHEN jsonb_typeof(result #> '{aggregated,questionStats}') = 'array'
+          THEN jsonb_path_query_array(result, '$.aggregated.questionStats[*].question')
+          ELSE jsonb_path_query_array(result, '$.byModel.*[*] ? (@.answer like_regex "[^[:space:]]").question')
+        END,
+        'completedSlots', result #> '{aggregated,totalSlots}',
+        'plannedSlots', result #> '{aggregated,plannedSlots}'
+      )
+    END AS rerun_report_scope` : ""
   const rows = await pool().query<HistoryRow>(
     `SELECT id, actor_user_id, client_id, client_name, operation, status, source,
-            summary, created_at, completed_at, updated_at
+            summary, created_at, completed_at, updated_at${scopeColumn}
      FROM geo_penetration_history_v1
      WHERE ${where}
      ORDER BY COALESCE(completed_at, created_at) DESC, id DESC
@@ -577,6 +592,7 @@ function listItemFromRow(row: HistoryRow): PenetrationHistoryListItem {
     status: row.status,
     source: row.source,
     summary: row.summary,
+    ...(row.rerun_report_scope && { rerunReportScope: row.rerun_report_scope }),
     createdAt: toIso(row.created_at) || "",
     completedAt: toIso(row.completed_at),
     updatedAt: toIso(row.updated_at) || "",
@@ -600,8 +616,11 @@ function fullRecordFromRow(row: HistoryRow): PenetrationHistoryRecord {
   }
 }
 
-function toListItem(record: PenetrationHistoryRecord): PenetrationHistoryListItem {
-  return {
+function toListItem(
+  record: PenetrationHistoryRecord,
+  includeRerunReportScope?: boolean,
+): PenetrationHistoryListItem {
+  const item: PenetrationHistoryListItem = {
     id: record.id,
     actorUserId: record.actorUserId,
     clientId: record.clientId,
@@ -614,6 +633,19 @@ function toListItem(record: PenetrationHistoryRecord): PenetrationHistoryListIte
     completedAt: record.completedAt,
     updatedAt: record.updatedAt,
   }
+  const isRerun = record.operation === "model_rerun" || record.operation === "question_rerun"
+  if (includeRerunReportScope && isRerun && record.result) {
+    const { aggregated, byModel } = record.result
+    item.rerunReportScope = {
+      models: aggregated.perModelRate.map(rate => rate.model),
+      questions: aggregated.questionStats?.map(stat => stat.question) ?? Object.values(byModel).flatMap(
+        answers => answers.filter(answer => answer.answer?.trim()).map(answer => answer.question),
+      ),
+      completedSlots: aggregated.totalSlots,
+      plannedSlots: aggregated.plannedSlots,
+    }
+  }
+  return item
 }
 
 function historyTime(record: PenetrationHistoryRecord): string {

@@ -2,6 +2,7 @@ import { NextRequest } from "next/server"
 import { agentError, agentSuccess, assertAgentClientGrant, requireAgentAuth } from "@/lib/agent/api"
 import { agentTokenAllowsClient } from "@/lib/agent/store"
 import { agentTaskScope, hasAgentScope } from "@/lib/agent/scopes"
+import { authorizeAgentWorkflowTask } from "@/lib/agent/workflow-actions"
 import { listTaskCenterTasks } from "@/lib/task-center/store"
 import type { AgentScope } from "@/types/agent"
 import type { TaskCenterModule, TaskCenterStatus } from "@/types/task-center"
@@ -42,7 +43,7 @@ export async function GET(request: NextRequest) {
       modules: allowedModules,
       clientFilters: auth.token.clientMode === "selected" ? auth.token.clientGrants : undefined,
     })
-    const tasks = result.tasks.filter(task => {
+    const scopedTasks = result.tasks.filter(task => {
       if (!agentTokenAllowsClient(auth.token, task.clientId, task.teamId)) return false
       if (!hasAgentScope(auth.token.scopes, agentTaskScope({
         kind: task.kind,
@@ -52,6 +53,10 @@ export async function GET(request: NextRequest) {
       if (clientId && task.clientId !== clientId) return false
       return !status || task.status === status
     })
+    const accessChecks = await Promise.all(scopedTasks.map(async task => {
+      try { await authorizeAgentWorkflowTask(auth, task); return true } catch { return false }
+    }))
+    const tasks = scopedTasks.filter((_, index) => accessChecks[index])
     return agentSuccess({
       tasks,
       activeCount: tasks.filter(task => !["succeeded", "partial", "failed", "cancelled", "blocked"].includes(task.status)).length,

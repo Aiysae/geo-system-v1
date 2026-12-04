@@ -1,4 +1,4 @@
-import { FileText, LayoutGrid, Send, ShieldCheck, Users } from "lucide-react"
+import { MODULE_ICONS, type ModuleKey, type ModuleIconComponent } from "@/components/ui/module-icon"
 
 export type PublishingTabKey = "tasks" | "accounts" | "articles" | "assets" | "platforms"
 
@@ -6,13 +6,14 @@ export type PublishingTabKey = "tasks" | "accounts" | "articles" | "assets" | "p
 export const PUBLISHING_TABS: ReadonlyArray<{
   key: PublishingTabKey
   label: string
-  icon: typeof Send
+  module: ModuleKey
+  icon: ModuleIconComponent
 }> = [
-  { key: "tasks", label: "发布", icon: Send },
-  { key: "accounts", label: "账号", icon: Users },
-  { key: "articles", label: "内容库", icon: FileText },
-  { key: "assets", label: "多媒体素材", icon: LayoutGrid },
-  { key: "platforms", label: "平台状态", icon: ShieldCheck },
+  { key: "tasks", label: "发布", module: "publishing", icon: MODULE_ICONS.publishing },
+  { key: "accounts", label: "账号", module: "accounts", icon: MODULE_ICONS.accounts },
+  { key: "articles", label: "内容库", module: "article", icon: MODULE_ICONS.article },
+  { key: "assets", label: "多媒体素材", module: "assets", icon: MODULE_ICONS.assets },
+  { key: "platforms", label: "平台状态", module: "platforms", icon: MODULE_ICONS.platforms },
 ] as const
 
 export function isPublishingTabKey(value: string | null): value is PublishingTabKey {

@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from "next/server"
 import { getArticlePromptOption } from "@/lib/article-prompt-meta"
+import { getLaohuMethodDefinition } from "@/lib/geo-methodology/laohu-methods"
+import { resolveArticleOutputKind } from "@/lib/content-output"
 import { createArticleBatch, listArticleBatches } from "@/lib/article-batches/manager"
 import { getArticleQuestionMaterialsByIds } from "@/lib/article-question-materials"
 import { requireOperationAccess } from "@/lib/team-access"
+import { jobPayloadHash } from "@/lib/job-request-idempotency"
 import { isTeamAccessError } from "@/lib/article-batches/access"
 import { hasUnlimitedCreditAccess, requireUserId } from "@/lib/with-credits"
 import type {
@@ -29,10 +32,13 @@ import {
 } from "@/lib/article-models"
 import { normalizeArticleComparisonBrands } from "@/lib/article-comparison-brands"
 import { normalizeArticleMethodologySelection } from "@/lib/geo-methodology/compiler"
+import { formatAudiencePersona, withoutAudiencePersonas } from "@/lib/audience-personas"
 import { normalizeClientKnowledgeBase } from "@/lib/client-knowledge-base"
 import { resolveGeoRecipeFormat } from "@/lib/geo-methodology/content-recipes"
 import {
   articleFormatForArticlePrompt,
+  isGeoMethodologyKey,
+  resolveArticleMethodKey,
   methodologyForArticlePrompt,
 } from "@/lib/geo-methodology/registry"
 import { classifyArticleQuestionSelection } from "@/lib/article-question-selection"
@@ -99,6 +105,7 @@ function questionTasks(value: unknown): ArticleBatchQuestionTask[] {
       matchedAdvantage: text(item.matchedAdvantage, 3_000) || undefined,
       subIntent: text(item.subIntent, 300) || undefined,
       queryStyle,
+      methodKey: isGeoMethodologyKey(item.methodKey) ? item.methodKey : undefined,
       methodologyCandidates: stringList(item.methodologyCandidates, 7, 80) as ArticleBatchQuestionTask["methodologyCandidates"],
       platformCandidates: stringList(item.platformCandidates, 10, 80) as ArticleBatchQuestionTask["platformCandidates"],
       targetPlatform: text(item.targetPlatform, 80) as ArticleBatchQuestionTask["targetPlatform"],
@@ -165,6 +172,7 @@ export async function POST(req: NextRequest) {
     let parsedQuestionTasks = questionTasks(body.questionTasks)
     const promptKey = text(base.promptKey, 80) as ArticlePromptKey
     const prompt = getArticlePromptOption(promptKey)
+    const methodologySelection = normalizeArticleMethodologySelection(base.methodology)
     const modelProvider = text(base.modelProvider, 80) as ArticleModelProviderKey
 
     if (!/^[A-Za-z0-9_-]{16,160}$/.test(requestId)) {
@@ -184,6 +192,15 @@ export async function POST(req: NextRequest) {
     }
     if (!prompt || promptKey === "rewrite") {
       return NextResponse.json({ error: "批量生成暂不支持文章改写" }, { status: 400 })
+    }
+    let outputKind
+    try {
+      outputKind = resolveArticleOutputKind(promptKey, base.outputKind)
+      for (const task of parsedQuestionTasks) {
+        task.outputKind = resolveArticleOutputKind(task.promptKey || promptKey, outputKind)
+      }
+    } catch (error) {
+      return NextResponse.json({ error: error instanceof Error ? error.message : "内容形式无效" }, { status: 400 })
     }
     if (!isRecognizedArticleModelProviderKey(modelProvider)) {
       return NextResponse.json({ error: "文章模型来源无效" }, { status: 400 })
@@ -269,13 +286,25 @@ export async function POST(req: NextRequest) {
           })
           if (!candidates.includes(task.promptKey)) return []
         }
-        const methodKey = methodologyForArticlePrompt(task.promptKey)
+        const methodKey = videoScriptTrack
+          ? methodologyForArticlePrompt(task.promptKey)
+          : methodologySelection.mode === "manual" && methodologySelection.methodKey
+            ? methodologySelection.methodKey
+            : task.methodKey || task.methodologyCandidates?.find(isGeoMethodologyKey)
+              || resolveArticleMethodKey({
+                promptKey: task.promptKey,
+                selection: { ...methodologySelection, routingVersion: "method-v1" },
+                coreQuestion: sourceQuestion,
+                questionCategory: sourceCategory,
+                questionIntent: sourceIntent,
+                primarySubject: client?.ourBrand,
+              })
         const articleFormat = resolveGeoRecipeFormat({
           methodKey,
           requestedFormat: task.articleFormat && task.articleFormat !== "auto"
             ? task.articleFormat
             : sourceMethodology.articleFormatCandidates?.[0] || "auto",
-          promptFormat: articleFormatForArticlePrompt(task.promptKey),
+          promptFormat: methodologySelection.routingVersion === "method-v1" ? undefined : articleFormatForArticlePrompt(task.promptKey),
         }).articleFormat
         const questionSelection = classifyArticleQuestionSelection({
           question: sourceQuestion,
@@ -298,6 +327,7 @@ export async function POST(req: NextRequest) {
           matchedAdvantage,
           subIntent: sourceMethodology.subIntent,
           queryStyle: sourceMethodology.queryStyle,
+          methodKey,
           methodologyCandidates: [
             methodKey,
             ...(task.methodologyCandidates?.length
@@ -310,7 +340,9 @@ export async function POST(req: NextRequest) {
           titleStrategy: task.titleStrategy && task.titleStrategy !== "auto"
             ? task.titleStrategy
             : sourceMethodology.titleStrategyCandidates?.[0] || "auto",
-          promptTitle: getArticlePromptOption(task.promptKey)?.title,
+          promptTitle: methodologySelection.routingVersion === "method-v1" && !isBrandVideoScriptPrompt(task.promptKey)
+            ? getLaohuMethodDefinition(methodKey).title
+            : getArticlePromptOption(task.promptKey)?.title,
           questionSelectionType: questionSelection.type,
           questionSelectionConfidence: questionSelection.confidence,
           questionSelectionReason: questionSelection.reason,
@@ -353,6 +385,10 @@ export async function POST(req: NextRequest) {
     if (!currentClient) {
       return NextResponse.json({ error: "客户资料已不存在，请刷新客户列表" }, { status: 404 })
     }
+    const audiencePersonaId = text(base.audiencePersonaId, 200) || undefined
+    const persona = currentClient.knowledgeBase?.audiencePersonas?.find(item =>
+      item.id === audiencePersonaId && item.status === "confirmed")
+    const knowledge = withoutAudiencePersonas(currentClient.knowledgeBase)
     const result = await createArticleBatch({
       requestId,
       clientId,
@@ -364,6 +400,7 @@ export async function POST(req: NextRequest) {
       similarityRetry: body.similarityRetry !== false,
       basePayload: {
         promptKey,
+        outputKind,
         modelProvider: resolvedModel.providerKey,
         model: resolvedModel.model,
         clientName: text(base.clientName, 160),
@@ -378,13 +415,14 @@ export async function POST(req: NextRequest) {
         business: text(base.business, 1_000),
         advantages: text(base.advantages, 12_000),
         comparisonBrands: parsedComparisonBrands,
-        methodology: normalizeArticleMethodologySelection(base.methodology),
-        knowledgeBase: normalizeClientKnowledgeBase(currentClient.knowledgeBase, {
+        methodology: methodologySelection,
+        knowledgeBase: normalizeClientKnowledgeBase(persona ? { ...knowledge, audiences: [persona.name] } : knowledge, {
           subjectType,
           subjectName: currentClient.ourBrand || brandName || text(base.clientName, 160),
           aliases: currentClient.brandAliases,
         }),
-        audience: text(base.audience, 2_000),
+        audience: audiencePersonaId ? (persona ? formatAudiencePersona(persona) : "") : text(base.audience, 2_000),
+        audiencePersonaId,
         extraRequirements: text(base.extraRequirements, 5_000),
         videoScriptConfig: normalizeArticleVideoScriptConfig(base.videoScriptConfig, {
           coreProductService: text(base.business, 1_000),
@@ -392,6 +430,7 @@ export async function POST(req: NextRequest) {
       },
     }, {
       actorUserId: access.actorUserId,
+      inputDigest: jobPayloadHash(body),
       billingUserId: access.billingUserId,
       runtimeUserId: access.billingUserId,
       workspaceOwnerUserId: access.dataOwnerUserId,

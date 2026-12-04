@@ -8,11 +8,14 @@ import {
   resolveArticleAuxiliaryModel,
 } from "@/lib/article-models"
 import { runArticleModelChat } from "@/lib/article-model-runtime"
+import { isQwenFlashArticleModel } from "@/lib/article-model-default"
 import {
   articleSourcePlanQueries,
   planArticleAuthoritativeSources,
 } from "@/lib/article-source-planner"
 import { getArticlePromptTemplate } from "@/lib/article-prompts"
+import { resolveArticleOutputKind } from "@/lib/content-output"
+import { resolveArticlePromptKey } from "@/lib/geo-methodology/registry"
 import {
   createRewriteAudit,
   normalizeBrandKey,
@@ -23,6 +26,7 @@ import {
 } from "@/lib/article-rewrite"
 import {
   authAndReserveCreditsForRequest,
+  requireUserId,
   refundReservedCreditsQuietly,
   settleReservedCredits,
   type CreditReservation,
@@ -59,9 +63,14 @@ import {
   normalizeArticleMethodologySelection,
 } from "@/lib/geo-methodology/compiler"
 import { evaluateArticleReadiness } from "@/lib/geo-methodology/readiness"
+import { buildLaohuOriginalInputs, getLaohuOriginalInstructions, normalizeLaohuArticleOutput } from "@/lib/geo-methodology/laohu-runtime-prompts"
+import { formatAudiencePersona, normalizeAudiencePersonas, requireConfirmedAudiencePersona } from "@/lib/audience-personas"
+import { getInternalApiUserId } from "@/lib/internal-api"
+import { getWorkspaceClientSections } from "@/lib/workspace-store"
 import { normalizeClientKnowledgeBase } from "@/lib/client-knowledge-base"
 import { recordArticleGenerationAttribution } from "@/lib/geo-methodology/attribution"
-import { requireOperationAccess } from "@/lib/team-access"
+import { handlePremiumContentRequest } from "@/lib/premium/content-request"
+import { requireOperationAccess, resolveOperationAccess } from "@/lib/team-access"
 import {
   ARTICLE_CONTENT_PIPELINE_VERSION,
   buildArticleDraftUserPrompt,
@@ -217,6 +226,7 @@ function buildUserPrompt(args: {
   business: string
   advantages: string
   audience: string
+  selectedReader?: boolean
   extraRequirements: string
   batchVariation?: string
   sourceTitle?: string
@@ -264,6 +274,7 @@ function buildUserPrompt(args: {
       "【必须保留且不得改名的未映射品牌】",
       protectedBrands.length > 0 ? protectedBrands.join("、") : "无",
       "",
+      ...(args.selectedReader ? [`目标读者：${args.audience}`, "保留原文事实与品牌映射，按该读者的场景和关注点组织表述。", ""] : []),
       "【补充要求】",
       args.extraRequirements || "无",
       "",
@@ -429,17 +440,39 @@ export async function POST(req: NextRequest) {
   let isRewriteRequest = false
   try {
     req.signal.throwIfAborted()
-    const body = await req.json()
-    const promptKey = asPromptKey(body.promptKey)
+    const checkpoint = articleCheckpointContext.getStore()?.checkpoint
+    const submittedBody = await req.json()
+    const body = checkpoint?.inputSnapshot?.input || submittedBody
+    let promptKey = asPromptKey(body.promptKey)
     if (!promptKey) {
       return NextResponse.json({ error: "请选择有效的文章 Prompt" }, { status: 400 })
     }
+    let outputKind
+    try {
+      outputKind = resolveArticleOutputKind(promptKey, body.outputKind)
+    } catch (error) {
+      return NextResponse.json({ error: error instanceof Error ? error.message : "内容形式无效" }, { status: 400 })
+    }
+    const methodologySelection = normalizeArticleMethodologySelection(body.methodology)
+    const methodRouting = methodologySelection.routingVersion === "method-v1"
+    promptKey = checkpoint?.inputSnapshot?.promptKey || resolveArticlePromptKey({
+      promptKey,
+      selection: methodologySelection,
+      coreQuestion: text(body.coreQuestion, 500),
+      questionCategory: text(body.questionCategory, 120),
+      questionIntent: text(body.questionIntent, 300),
+      primarySubject: text(body.brandName, 120) || text(body.clientName, 120),
+    })
     const isRewrite = promptKey === "rewrite"
+    // Frozen executions keep their original chain when resumed after an upgrade.
+    const sourceExecution = checkpoint?.inputSnapshot
+      ? checkpoint.inputSnapshot.promptExecution === "source-v1"
+      : methodRouting && LONG_FORM_ARTICLE_PROMPTS.has(promptKey)
     isRewriteRequest = isRewrite
     const subjectType = normalizeAnalysisSubjectType(body.subjectType)
     const subjectContext = text(body.subjectContext, 4000)
 
-    const template = getArticlePromptTemplate(promptKey)
+    const template = getArticlePromptTemplate(promptKey, { methodRouting })
     if (!template) {
       return NextResponse.json({ error: "未找到所选文章创作类型" }, { status: 400 })
     }
@@ -485,18 +518,38 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const premiumReply = await handlePremiumContentRequest(req, body, "articleGeneration")
+    if (premiumReply) return premiumReply
+
     const primarySubject = text(body.brandName, 120) || text(body.clientName, 120)
     const videoScriptConfig = normalizeArticleVideoScriptConfig(body.videoScriptConfig, {
       coreProductService: text(body.business, 500),
     })
     const comparisonBrands = normalizeArticleComparisonBrands(body.comparisonBrands)
-    const methodologySelection = normalizeArticleMethodologySelection(body.methodology)
     const knowledgeBase = normalizeClientKnowledgeBase(body.knowledgeBase, {
       subjectType,
       subjectName: primarySubject,
       aliases: [],
     })
-    const methodology = compileGeoArticleMethodology({
+    let audience = text(body.audience, 800)
+    // Queued articles carry the reader text frozen at admission. Synchronous requests resolve the current client here.
+    if (body.audiencePersonaId && !getInternalApiUserId(req, "background-job")) {
+      const user = await requireUserId()
+      if (!user.ok) return user.response
+      const access = await resolveOperationAccess({ userId: user.userId, clientId: text(body.clientId, 200),
+        teamId: text(body.teamId, 200) || undefined, module: "article", action: "execute" })
+      if (!access.ok) return NextResponse.json({ error: access.message }, { status: 403 })
+      const client = await getWorkspaceClientSections(access.access.dataOwnerUserId, access.access.clientId, ["knowledgeBase"])
+      const stored = client?.sections.knowledgeBase?.knowledgeBase
+      const personas = normalizeAudiencePersonas(stored && typeof stored === "object" && "audiencePersonas" in stored ? stored.audiencePersonas : [])
+      try {
+        const persona = requireConfirmedAudiencePersona(personas, body.audiencePersonaId)
+        if (persona) audience = formatAudiencePersona(persona)
+      } catch (error) {
+        return NextResponse.json({ error: error instanceof Error ? error.message : "所选用户画像无效" }, { status: 400 })
+      }
+    }
+    const methodology = checkpoint?.inputSnapshot?.methodology || compileGeoArticleMethodology({
       promptKey,
       comparisonMaterialsInDossier: LONG_FORM_ARTICLE_PROMPTS.has(promptKey),
       selection: methodologySelection,
@@ -512,12 +565,23 @@ export async function POST(req: NextRequest) {
         ? body.knowledgeAssetIds.map((value: unknown) => text(value, 140)).filter(Boolean).slice(0, 30)
         : undefined,
     })
+    const originalInstructions = sourceExecution
+      ? getLaohuOriginalInstructions(methodology.trace.methodKey) : undefined
+    if (originalInstructions && !checkpoint?.inputSnapshot) {
+      methodology.systemAddendum = originalInstructions.systemPrompt
+      methodology.userAddendum = ""
+      methodology.planStructure = undefined
+      methodology.trace.methodVersion = originalInstructions.version
+      methodology.trace.sourceReferences = [originalInstructions.sourceReference]
+    }
 
-    if (!isRewrite && !isVideoScriptPrompt(promptKey)) {
+    if (!checkpoint?.inputSnapshot && !isRewrite && !isVideoScriptPrompt(promptKey)) {
       const readiness = evaluateArticleReadiness({
         promptKey,
         selection: methodologySelection,
         coreQuestion,
+        questionCategory: text(body.questionCategory, 120),
+        questionIntent: text(body.questionIntent, 300),
         primarySubject,
         region: text(body.region, 160),
         business: text(body.business, 500),
@@ -533,7 +597,7 @@ export async function POST(req: NextRequest) {
 
     const modelProvider = normalizeArticleModelProviderKey(body.modelProvider)
     const config = await resolveArticleModel(modelProvider, text(body.model, 200))
-    if (!articleCheckpointContext.getStore()?.checkpoint) await assertArticleModelPoolAvailable(config)
+    if (!checkpoint?.draft) await assertArticleModelPoolAvailable(config)
     const model = config.model
 
     if (!config.apiKey) {
@@ -566,7 +630,22 @@ export async function POST(req: NextRequest) {
     if (!creditGuard.ok) return creditGuard.response
     reservation = creditGuard.reservation
 
-    const taskDossier = buildUserPrompt({
+    const taskDossier = checkpoint?.inputSnapshot?.taskDossier || (sourceExecution
+      ? buildLaohuOriginalInputs({
+          primarySubject, coreQuestion,
+          industry: text(body.industry, 160), region: text(body.region, 160),
+          business: text(body.business, 500), website: text(body.website, 300),
+          advantages: text(body.advantages, 3000), audience,
+          keywords: text(body.keywords, 2000), extraRequirements: text(body.extraRequirements, 2000),
+          batchVariation: text(body.batchVariation, 2000), comparisonBrands, knowledgeBase,
+          selectedKnowledgeAssetIds: methodology.trace.knowledgeAssetIds,
+          retrievalFormat: methodology.trace.articleFormat,
+          targetPlatform: methodologySelection.targetPlatform !== "auto" ? methodologySelection.targetPlatform : undefined,
+          articleFormat: methodologySelection.articleFormat !== "auto" ? methodologySelection.articleFormat : undefined,
+          brandLayout: methodologySelection.brandLayout !== "auto" ? methodologySelection.brandLayout : undefined,
+          titleStrategy: methodologySelection.titleStrategy !== "auto" ? methodologySelection.titleStrategy : undefined,
+        })
+      : buildUserPrompt({
       promptKey,
       clientName: text(body.clientName, 120),
       brandName: text(body.brandName, 120),
@@ -580,7 +659,8 @@ export async function POST(req: NextRequest) {
       business: text(body.business, 500),
       advantages: text(body.advantages, 3000),
       comparisonBrands,
-      audience: text(body.audience, 800),
+      audience,
+      selectedReader: Boolean(body.audiencePersonaId),
       extraRequirements: text(body.extraRequirements, 2000),
       batchVariation: text(body.batchVariation, 2000),
       questionIntent: text(body.questionIntent, 300),
@@ -597,15 +677,37 @@ export async function POST(req: NextRequest) {
       videoScriptConfig,
       knowledgeBase,
       selectedKnowledgeAssetIds: methodology.trace.knowledgeAssetIds,
-    })
-    const checkpoint = articleCheckpointContext.getStore()?.checkpoint
-    const shouldCollectWebContext = !isRewrite && (
+    }))
+    const inputSnapshot = checkpoint?.inputSnapshot || {
+      promptExecution: sourceExecution ? "source-v1" as const : undefined,
+      promptKey,
+      input: body,
+      methodology,
+      taskDossier,
+      systemPrompt: originalInstructions?.systemPrompt || buildSystemPrompt(template.template, subjectType, promptKey, methodology.systemAddendum),
+      temperature: template.temperature,
+      maxTokens: template.maxTokens,
+    }
+    const hasDraft = Boolean(checkpoint?.draft)
+    if (methodRouting && !checkpoint?.inputSnapshot) {
+      await saveArticleCheckpoint({
+        ...checkpoint,
+        draft: checkpoint?.draft || "",
+        modelProvider: checkpoint?.modelProvider || config.providerKey,
+        model: checkpoint?.model || config.model,
+        planUsedFallback: checkpoint?.planUsedFallback || false,
+        plannerIssue: checkpoint?.plannerIssue || "",
+        inputSnapshot,
+      })
+    }
+    const shouldCollectWebContext = !sourceExecution && !isRewrite && (
       !isBrandVideoScriptPrompt(promptKey)
       || videoScriptConfig.evidencePolicy === "verifiedPublicSupplement"
     )
     // One cheap auxiliary call names the laws and national standards behind the
     // question, so the search can reach their official texts.
-    const sourcePlanQueries = checkpoint || !shouldCollectWebContext
+    const hasWebContext = Boolean(checkpoint && (checkpoint.webContextCollected || hasDraft))
+    const sourcePlanQueries = hasWebContext || !shouldCollectWebContext
       ? []
       : articleSourcePlanQueries(await planArticleAuthoritativeSources({
           coreQuestion,
@@ -618,7 +720,7 @@ export async function POST(req: NextRequest) {
       1,
       Math.min(4, Math.floor(Number(process.env.ARTICLE_WEB_SEARCH_ATTEMPTS) || 3)),
     )
-    const webContext = checkpoint ? checkpoint.webContext : !shouldCollectWebContext
+    const webContext = hasWebContext ? checkpoint?.webContext : !shouldCollectWebContext
       ? undefined
       : await collectArticleWebContext({
           signal: req.signal,
@@ -649,15 +751,22 @@ export async function POST(req: NextRequest) {
       ? await resolveArticleModel(checkpoint.modelProvider, checkpoint.model)
       : config
 
-    if (isLongForm && !checkpoint) {
+    if (!sourceExecution && isLongForm && !contentPlan) {
       const fallback = parseArticleContentPlan("", {
         coreQuestion, primarySubject, articleFormat: methodology.trace.articleFormat,
       })
       contentPlan = fallback.plan
+      if (methodology.planStructure) {
+        contentPlan.sections = methodology.planStructure.map(section => ({
+          heading: section.split("：", 1)[0],
+          purpose: section,
+          evidenceRefs: ["本次任务档案与直接相关的已核验资料"],
+        }))
+      }
       planUsedFallback = true
     }
 
-    if (isLongForm && !checkpoint && ARTICLE_AI_PLANNER_ENABLED) {
+    if (!sourceExecution && isLongForm && !checkpoint?.contentPlan && !hasDraft && ARTICLE_AI_PLANNER_ENABLED) {
       try {
         const planning = await runArticleModelChat(effectiveConfig, {
           signal: req.signal,
@@ -686,7 +795,7 @@ export async function POST(req: NextRequest) {
           primarySubject,
           articleFormat: methodology.trace.articleFormat,
         })
-        contentPlan = parsedPlan.plan
+        if (!parsedPlan.usedFallback || !methodology.planStructure) contentPlan = parsedPlan.plan
         planUsedFallback = parsedPlan.usedFallback
         if (parsedPlan.usedFallback) plannerIssue = "写前规划返回格式无效，已使用安全默认计划"
       } catch (error) {
@@ -696,23 +805,27 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const generation = checkpoint
+    if (methodRouting && !hasDraft) {
+      await saveArticleCheckpoint({
+        draft: "", inputSnapshot, webContextCollected: true,
+        modelProvider: effectiveConfig.providerKey, model: effectiveConfig.model,
+        contentPlan, webContext, planUsedFallback, plannerIssue,
+      })
+    }
+    const generation = hasDraft && checkpoint
       ? { content: checkpoint.repairedDraft || checkpoint.draft, model: effectiveConfig }
       : await runArticleModelChat(effectiveConfig, {
       signal: req.signal,
-      system: buildSystemPrompt(
-        template.template,
-        subjectType,
-        promptKey,
-        methodology.systemAddendum,
-      ),
+      system: inputSnapshot.systemPrompt,
       user: withWebEvidence(
         isLongForm && contentPlan
           ? buildArticleDraftUserPrompt(taskDossier, contentPlan)
           : taskDossier,
       ),
-      temperature: template.temperature,
-      maxTokens: template.maxTokens,
+      temperature: inputSnapshot.temperature,
+      maxTokens: inputSnapshot.maxTokens,
+      thinking: sourceExecution && !isQwenFlashArticleModel(effectiveConfig.providerKey, effectiveConfig.model)
+        ? "disabled" : undefined,
       label: "文章生成",
       webPolicy: "disabled",
       requestTimeoutMs: 180_000,
@@ -725,22 +838,25 @@ export async function POST(req: NextRequest) {
     req.signal.throwIfAborted()
     effectiveConfig = generation.model
 
-    let article = normalizeArticleHeading(stripCodeFence(generation.content), promptKey)
+    let article = sourceExecution ? normalizeLaohuArticleOutput(stripCodeFence(generation.content), {
+      website: text(body.website, 300), materials: taskDossier,
+    }) : normalizeArticleHeading(stripCodeFence(generation.content), promptKey)
     if (!article) {
       await refundReservedCreditsQuietly(reservation)
       reservation = null
       return NextResponse.json({ error: "AI 未返回有效文章内容，请重试" }, { status: 502 })
     }
 
-    const originalDraft = checkpoint?.draft || article
+    const originalDraft = checkpoint?.draft || (sourceExecution ? stripCodeFence(generation.content) : article)
     const persistStage = async (repairedDraft?: string, semanticQuality?: ArticleSemanticQualityReport,
       semanticJudgeModel?: string) => saveArticleCheckpoint({
       draft: originalDraft, repairedDraft,
+      inputSnapshot, webContextCollected: true,
       modelProvider: effectiveConfig.providerKey, model: effectiveConfig.model,
       contentPlan, webContext, planUsedFallback, plannerIssue,
       semanticQuality, semanticJudgeModel,
     })
-    if (!checkpoint) await persistStage()
+    if (!hasDraft) await persistStage()
 
     let rewriteAudit: ArticleRewriteAudit | undefined
     if (isRewrite && rewriteAnalysis) {
@@ -764,7 +880,7 @@ export async function POST(req: NextRequest) {
             issues: validation.issues,
           }),
           temperature: 0.15,
-          maxTokens: template.maxTokens,
+          maxTokens: inputSnapshot.maxTokens,
           label: "文章品牌映射修复",
           webPolicy: "disabled",
           requestTimeoutMs: 150_000,
@@ -852,6 +968,7 @@ export async function POST(req: NextRequest) {
               plan: contentPlan,
               article: candidate,
               articleFormat: methodology.trace.articleFormat,
+              methodInstructions: methodology.trace.methodVersion ? methodology.systemAddendum : undefined,
             }),
             temperature: 0,
             maxTokens: 1_400,
@@ -882,7 +999,9 @@ export async function POST(req: NextRequest) {
       if (isLongForm && quality.passed && !semanticQuality) semanticQuality = await judgeArticle(article)
       const requiresRepair = !quality.passed || semanticQuality?.passed === false
 
-      if (requiresRepair && !repaired) {
+      // Original-template execution keeps the first draft. Existing diagnostics
+      // remain read-only; they must not silently replace the user's instructions.
+      if (!sourceExecution && requiresRepair && !repaired) {
         try {
           const semanticIssues = semanticQuality?.issues || []
           const repairResult = await runArticleModelChat(effectiveConfig, {
@@ -922,7 +1041,7 @@ export async function POST(req: NextRequest) {
                     methodologyTrace: methodology.trace,
                   }),
             temperature: 0.15,
-            maxTokens: template.maxTokens,
+            maxTokens: inputSnapshot.maxTokens,
             label: "文章质量修复",
             webPolicy: "disabled",
             requestTimeoutMs: 150_000,
@@ -972,10 +1091,10 @@ export async function POST(req: NextRequest) {
       const finalPassed = Boolean(
         article
         && quality.passed
-        && (!isLongForm || semanticQuality?.passed === true),
+        && (sourceExecution || !isLongForm || semanticQuality?.passed === true),
       )
       qualityAudit = {
-        pipelineVersion: isBrandVideoScriptPrompt(promptKey)
+        pipelineVersion: sourceExecution ? originalInstructions!.version : isBrandVideoScriptPrompt(promptKey)
           ? `${ARTICLE_CONTENT_PIPELINE_VERSION}:brand-video-v1`
           : ARTICLE_CONTENT_PIPELINE_VERSION,
         planUsedFallback,
@@ -1016,9 +1135,11 @@ export async function POST(req: NextRequest) {
     const lineage: ArticleGenerationLineage = {
       generationId: `gart_${randomUUID().replace(/-/g, "")}`,
       promptKey,
+      outputKind,
       primarySubject,
       comparisonSubjects: comparisonBrands.map(brand => brand.name),
       questionId: text(body.questionId, 200) || undefined,
+      audiencePersonaId: text(body.audiencePersonaId, 200) || undefined,
       coreQuestion: coreQuestion || text(body.sourceTitle, 500) || "文章改写",
       questionIntent: text(body.questionIntent, 300) || undefined,
       questionSubIntent: text(body.questionSubIntent, 300) || undefined,
@@ -1064,6 +1185,7 @@ export async function POST(req: NextRequest) {
       {
         article,
         promptKey,
+        outputKind,
         modelProvider: effectiveConfig.providerKey,
         model: effectiveConfig.model,
         rewriteAudit,

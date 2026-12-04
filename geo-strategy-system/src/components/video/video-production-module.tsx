@@ -4,13 +4,16 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import dynamic from "next/dynamic"
 import {
   AlertCircle,
-  Clapperboard,
+  GalleryVerticalEnd,
   Loader2,
   Search,
   Square,
   Trash2,
-  WandSparkles,
+  UserRound,
 } from "lucide-react"
+import { PlatformIdentity } from "@/components/platform-identity"
+import { CreationChoiceGroup } from "@/components/creation-choice-group"
+import { ModuleIcon } from "@/components/ui/module-icon"
 import { Button } from "@/components/ui/button"
 import { Select } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
@@ -165,7 +168,7 @@ export default function VideoProductionModule({
         }),
       })
       const data = await readApiJson<{ items: VideoProductionItem[] }>(response, "创建视频任务")
-      setNotice(`已提交 ${data.items.length} 条视频，后台生成中，可以离开本页。`)
+      setNotice(`已提交 ${data.items.length} 个视频素材任务，后台生成中，可以离开本页。`)
       setSelected(new Set())
       setManualText("")
       await load()
@@ -210,75 +213,23 @@ export default function VideoProductionModule({
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(340px,0.8fr)_minmax(0,1.2fr)]">
       <section className="geo-panel p-3 sm:p-4">
         <div className="mb-3 flex items-center gap-2 text-xs font-semibold text-slate-700">
-          <WandSparkles className="h-3.5 w-3.5 text-[#1677FF]" />
-          生成设置
+          <ModuleIcon module="settings" className="h-4 w-4 text-[#1677FF]" />
+          视频创作
         </div>
-        <div className="geo-segmented mb-2 grid-cols-2">
-          {VIDEO_PRODUCTION_TYPES.map(type => (
-            <button
-              key={type.value}
-              type="button"
-              onClick={() => update("type", type.value)}
-              className={`h-9 rounded-lg transition ${
-                settings.type === type.value ? "bg-white text-[#003EB3] shadow-sm" : "text-slate-500 hover:bg-white/70"
-              }`}
-            >
-              <span className="text-xs font-semibold">{type.label}</span>
-            </button>
-          ))}
-        </div>
-        <p className="mb-3 text-[11px] leading-5 text-slate-500">
-          {VIDEO_PRODUCTION_TYPES.find(type => type.value === settings.type)?.description}
-        </p>
-
-        <div className="grid grid-cols-2 gap-3">
-          <label className="text-xs">
-            <span className="mb-1.5 block font-medium text-slate-500">发布平台</span>
-            <Select value={settings.platform} onChange={event => update("platform", event.target.value as VideoProductionSettings["platform"])}>
-              {ARTICLE_VIDEO_PLATFORM_OPTIONS.filter(option => option.value !== "other").map(option => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </Select>
-          </label>
-          <label className="text-xs">
-            <span className="mb-1.5 block font-medium text-slate-500">目标时长</span>
-            <Select value={settings.targetSeconds} onChange={event => update("targetSeconds", Number(event.target.value))}>
-              {[30, 45, 60, 90, 120].map(seconds => <option key={seconds} value={seconds}>约 {seconds} 秒</option>)}
-            </Select>
-          </label>
-          <label className="text-xs">
-            <span className="mb-1.5 block font-medium text-slate-500">画面风格</span>
-            <Select value={settings.style} onChange={event => update("style", event.target.value as VideoProductionSettings["style"])}>
-              {VIDEO_VISUAL_STYLES.map(style => <option key={style.value} value={style.value}>{style.label}</option>)}
-            </Select>
-          </label>
-          <label className="text-xs">
-            <span className="mb-1.5 block font-medium text-slate-500">生图模型</span>
-            <Select value={settings.imageModel} onChange={event => update("imageModel", event.target.value as VideoProductionSettings["imageModel"])}>
-              {VIDEO_IMAGE_MODELS.map(model => <option key={model.value} value={model.value}>{model.label}</option>)}
-            </Select>
-          </label>
-          <label className="text-xs">
-            <span className="mb-1.5 block font-medium text-slate-500">话题标签数</span>
-            <Select value={settings.tagCount} onChange={event => update("tagCount", Number(event.target.value))}>
-              {[5, 8, 10, 15].map(count => <option key={count} value={count}>{count} 个</option>)}
-            </Select>
-          </label>
-        </div>
-        <label className="mt-3 block text-xs">
-          <span className="mb-1.5 block font-medium text-slate-500">补充要求（可空）</span>
+        <label className="mb-3 block text-xs">
+          <span className="mb-1.5 block font-medium text-slate-500">视频主题（每行一个）</span>
           <Textarea
-            value={settings.extraRequirements}
-            onChange={event => update("extraRequirements", event.target.value)}
-            placeholder="例如：口吻轻松一点；结尾引导到官网；不要提价格"
-            className="min-h-[64px]"
+            value={manualText}
+            onChange={event => setManualText(event.target.value)}
+            placeholder={`例如：${client.industry || "定制家具"}怎么选不踩坑？`}
+            className="min-h-[88px]"
           />
         </label>
-
-        <div className="mt-4 border-t border-slate-100 pt-3">
+        {questionOptions.length > 0 && <details className="mb-4 border-b border-slate-100 pb-3">
+          <summary className="cursor-pointer text-xs font-medium text-slate-600">从已有疑问句选择 · 已选 {selected.size} 条</summary>
+          <div className="mt-3">
           <div className="mb-2 flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-700">选择疑问句</span>
-            {questionOptions.length > 0 ? (
               <span className="flex gap-2 text-[11px]">
                 <button type="button" className="text-[#0958D9] hover:underline" onClick={() => setSelected(new Set(visibleOptions.slice(0, MAX_SELECTION).map(option => option.key)))}>
                   <span className="text-[11px]">全选{search ? "筛选结果" : ""}</span>
@@ -287,10 +238,7 @@ export default function VideoProductionModule({
                   <span className="text-[11px]">清空</span>
                 </button>
               </span>
-            ) : null}
           </div>
-          {questionOptions.length > 0 ? (
-            <>
               <div className="relative mb-2">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                 <input
@@ -323,22 +271,72 @@ export default function VideoProductionModule({
                   </label>
                 ))}
               </div>
-            </>
-          ) : (
-            <p className="rounded-md bg-slate-50 px-3 py-2 text-[11px] leading-5 text-slate-500">
-              还没有疑问句池。可以先在“策略规划 → 关键词与策略报告”生成，或在下面手动填写。
-            </p>
-          )}
-          <label className="mt-3 block text-xs">
-            <span className="mb-1.5 block font-medium text-slate-500">手动添加疑问句（每行一个）</span>
-            <Textarea
-              value={manualText}
-              onChange={event => setManualText(event.target.value)}
-              placeholder={`例如：${client.industry || "定制家具"}怎么选不踩坑？`}
-              className="min-h-[64px]"
-            />
-          </label>
+
+          </div>
+        </details>}
+        <div className="geo-segmented mb-2 grid-cols-2">
+          {VIDEO_PRODUCTION_TYPES.map(type => (
+            <button
+              key={type.value}
+              type="button"
+              onClick={() => update("type", type.value)}
+              className={`h-9 rounded-lg transition ${
+                settings.type === type.value ? "bg-white text-[#003EB3] shadow-sm" : "text-slate-500 hover:bg-white/70"
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
+                {type.value === "avatar" ? <UserRound className="h-4 w-4" aria-hidden="true" /> : <GalleryVerticalEnd className="h-4 w-4" aria-hidden="true" />}
+                {type.label}
+              </span>
+            </button>
+          ))}
         </div>
+        <p className="text-xs leading-5 text-slate-500">
+          {VIDEO_PRODUCTION_TYPES.find(type => type.value === settings.type)?.description}。交付文案、图片与素材包，可在剪映中继续制作。
+        </p>
+
+        <details className="mt-3 border-t border-slate-100 pt-3">
+          <summary className="cursor-pointer text-xs font-medium leading-5 text-slate-600">
+            调整设置 · <PlatformIdentity platform={settings.platform} label={ARTICLE_VIDEO_PLATFORM_OPTIONS.find(option => option.value === settings.platform)?.label} size="xs" /> · 约 {settings.targetSeconds} 秒 · {VIDEO_VISUAL_STYLES.find(style => style.value === settings.style)?.label}
+          </summary>
+          <div className="mt-3">
+            <CreationChoiceGroup label="视频适配平台" options={ARTICLE_VIDEO_PLATFORM_OPTIONS.filter(option => option.value !== "other")}
+              value={settings.platform} onChange={platform => update("platform", platform)} />
+            <div className="mt-3 grid grid-cols-2 gap-3">
+              <label className="text-xs">
+                <span className="mb-1.5 block font-medium text-slate-500">目标时长</span>
+                <Select value={settings.targetSeconds} onChange={event => update("targetSeconds", Number(event.target.value))}>
+                  {[30, 45, 60, 90, 120].map(seconds => <option key={seconds} value={seconds}>约 {seconds} 秒</option>)}
+                </Select>
+              </label>
+              <label className="text-xs">
+                <span className="mb-1.5 block font-medium text-slate-500">画面风格</span>
+                <Select value={settings.style} onChange={event => update("style", event.target.value as VideoProductionSettings["style"])}>
+                  {VIDEO_VISUAL_STYLES.map(style => <option key={style.value} value={style.value}>{style.label}</option>)}
+                </Select>
+              </label>
+              <div className="col-span-2">
+                <CreationChoiceGroup label="生图模型" kind="model" options={VIDEO_IMAGE_MODELS} value={settings.imageModel}
+                  onChange={imageModel => update("imageModel", imageModel)} />
+              </div>
+              <label className="text-xs">
+                <span className="mb-1.5 block font-medium text-slate-500">话题标签数</span>
+                <Select value={settings.tagCount} onChange={event => update("tagCount", Number(event.target.value))}>
+                  {[5, 8, 10, 15].map(count => <option key={count} value={count}>{count} 个</option>)}
+                </Select>
+              </label>
+            </div>
+            <label className="mt-3 block text-xs">
+              <span className="mb-1.5 block font-medium text-slate-500">补充要求（可空）</span>
+              <Textarea
+                value={settings.extraRequirements}
+                onChange={event => update("extraRequirements", event.target.value)}
+                placeholder="例如：口吻轻松一点；结尾引导到官网；不要提价格"
+                className="min-h-[64px]"
+              />
+            </label>
+          </div>
+        </details>
 
         {error ? (
           <div className="mt-3 flex items-start gap-1.5 rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-xs text-red-600">
@@ -349,14 +347,14 @@ export default function VideoProductionModule({
         {notice ? (
           <div className="mt-3 rounded-lg border border-emerald-100 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">{notice}</div>
         ) : null}
-        <div className="mt-3 flex items-center justify-between gap-3">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
           <span className="text-[11px] text-slate-500">
             已选 {chosen.length} 条{tooMany ? `（单次最多 ${MAX_SELECTION} 条）` : ""} · 每条 {unitCredits} 积分
             {chosen.length > 0 ? `，共 ${chosen.length * unitCredits} 积分` : ""}
           </span>
           <Button onClick={start} disabled={readOnly || submitting || chosen.length === 0 || tooMany}>
-            {submitting ? <Loader2 className="animate-spin" /> : <Clapperboard />}
-            批量生成
+            {submitting ? <Loader2 className="animate-spin" /> : <ModuleIcon module="video" />}
+            {submitting ? "提交中…" : `生成素材 · ${(chosen.length || 1) * unitCredits} 积分`}
           </Button>
         </div>
       </section>
@@ -364,7 +362,7 @@ export default function VideoProductionModule({
       <section className="geo-panel">
         <div className="geo-panel-header">
           <div>
-            <div className="geo-panel-title">视频列表</div>
+            <div className="geo-panel-title flex items-center gap-2"><ModuleIcon module="video" className="h-4 w-4 text-[#0958D9]" />视频素材</div>
             <div className="geo-panel-description">生成完成后点开审改文案、换图，再打包下载导入剪映。</div>
           </div>
           {hasActive ? (
@@ -382,8 +380,8 @@ export default function VideoProductionModule({
             </div>
           ) : items.length === 0 ? (
             <div className="geo-empty-state flex-col gap-2 text-center text-xs text-slate-400">
-              <Clapperboard className="h-6 w-6" />
-              还没有视频。在左边选好疑问句，点“批量生成”。
+              <ModuleIcon module="video" className="h-6 w-6" />
+              填写主题后，点击“生成素材”，完成的文案与图片会保存在这里。
             </div>
           ) : (
             <div className="space-y-2">

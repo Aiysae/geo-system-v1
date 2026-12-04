@@ -47,7 +47,7 @@ export function buildBackgroundSystemOutputRecord(
     ? "diagnosis"
     : input.kind === "research" || input.kind === "competitorCompare"
       ? "research"
-      : input.kind === "articleGeneration"
+      : input.kind === "articleGeneration" || input.kind === "imageTextGeneration" || input.kind === "imageTextImage"
         ? "article"
         : "keyword"
   const kind = input.kind === "diagnosis"
@@ -56,15 +56,19 @@ export function buildBackgroundSystemOutputRecord(
       ? "competitor_comparison"
       : input.kind === "research"
         ? "independent_research"
-        : input.kind === "articleGeneration"
-          ? "article_generation"
-          : input.kind === "keywordAdvantages"
-            ? "keyword_advantages"
-            : input.kind === "keywordStrategy"
-              ? "keyword_strategy"
-              : input.kind === "keywordWebsitePrompt"
-                ? "keyword_website_prompt"
-                : "keyword_extraction"
+        : input.kind === "imageTextGeneration"
+          ? "image_text_generation"
+          : input.kind === "imageTextImage"
+            ? "image_text_image"
+            : input.kind === "articleGeneration"
+              ? "article_generation"
+              : input.kind === "keywordAdvantages"
+                ? "keyword_advantages"
+                : input.kind === "keywordStrategy"
+                  ? "keyword_strategy"
+                  : input.kind === "keywordWebsitePrompt"
+                    ? "keyword_website_prompt"
+                    : input.kind === "keywordTitles" ? "keyword_titles" : "keyword_extraction"
   const subjectName = text(
     request.ourBrand,
     text(result.competitor, input.clientName),
@@ -88,15 +92,19 @@ export function buildBackgroundSystemOutputRecord(
       ? "竞品对比"
       : input.kind === "research"
         ? "独立调研"
-        : input.kind === "articleGeneration"
-          ? "文章生成"
-          : input.kind === "keywordAdvantages"
-            ? "核心优势"
-            : input.kind === "keywordStrategy"
-              ? "关键词策略"
-              : input.kind === "keywordWebsitePrompt"
-                ? "第三方网站 Prompt"
-                : "客户资料提取"
+        : input.kind === "imageTextGeneration"
+          ? "图文生成"
+          : input.kind === "imageTextImage"
+            ? "图文配图"
+            : input.kind === "articleGeneration"
+              ? "文章生成"
+              : input.kind === "keywordAdvantages"
+                ? "核心优势"
+                : input.kind === "keywordStrategy"
+                  ? "关键词策略"
+                  : input.kind === "keywordWebsitePrompt"
+                    ? "第三方网站 Prompt"
+                    : input.kind === "keywordTitles" ? "独立标题生成" : "客户资料提取"
 
   return {
     id: systemOutputRecordId(input.ownerUserId, outputModule, input.taskId),
@@ -148,7 +156,7 @@ export function buildBackgroundSystemOutputRecord(
         text(request.website) ? "网站数据" : "",
       ]),
     },
-    request: input.request,
+    request: input.kind === "keywordTitles" ? { topic: request.topic, brandName: request.brandName } : input.request,
     result: input.result,
     schemaVersion: 1,
     createdAt: input.createdAt,

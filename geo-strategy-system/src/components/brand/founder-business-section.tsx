@@ -58,7 +58,7 @@ export default function FounderBusinessSection() {
             <div className="text-[11px] font-semibold uppercase text-[#1677FF]">About Shitu AI</div>
             <h2
               id="about-shitu-ai-title"
-              className="mt-3 text-3xl font-semibold leading-tight text-[#102A43] sm:text-4xl md:text-5xl"
+              className="geo-display-title mt-3 text-3xl font-semibold leading-tight text-[#102A43] sm:text-4xl md:text-5xl"
             >
               势途 AI 创始人与业务介绍
             </h2>
@@ -73,7 +73,7 @@ export default function FounderBusinessSection() {
         <div className="mx-auto grid max-w-7xl items-center gap-10 px-4 py-14 md:px-8 md:py-20 lg:grid-cols-12 lg:gap-14">
           <div className="lg:col-span-5">
             <div className="text-[11px] font-semibold uppercase text-[#8BE9FF]">Founder</div>
-            <h3 className="mt-3 text-3xl font-semibold leading-tight text-white sm:text-4xl">Vantage万极</h3>
+            <h3 className="geo-display-title mt-3 text-3xl font-semibold leading-tight text-white sm:text-4xl">Vantage万极</h3>
             <p className="mt-2 text-sm font-semibold leading-6 text-[#8BE9FF] sm:text-base">
               势途 AI 创始人 · 连续创业者 · 商业哲学爱好者
             </p>
@@ -103,6 +103,7 @@ export default function FounderBusinessSection() {
             <div className="relative aspect-[4/3] overflow-hidden rounded-lg border border-cyan-100/20 bg-[#06184A] shadow-[0_34px_84px_-46px_rgba(0,207,255,0.72)]">
               <Image
                 src="/brand/about/vantage-wanji-trusted-ai-classroom.webp"
+                unoptimized
                 alt="Vantage万极讲授 AI 现实世界可信事件模型"
                 fill
                 sizes="(max-width: 1024px) 100vw, 58vw"
@@ -120,7 +121,7 @@ export default function FounderBusinessSection() {
         <div className="mx-auto grid max-w-7xl items-center gap-10 px-4 py-14 md:px-8 md:py-20 lg:grid-cols-12 lg:gap-14">
           <div className="lg:col-span-5">
             <div className="text-[11px] font-semibold uppercase text-[#1677FF]">Method &amp; Practice</div>
-            <h3 className="mt-3 text-3xl font-semibold leading-tight text-[#102A43] sm:text-4xl">
+            <h3 className="geo-display-title mt-3 text-3xl font-semibold leading-tight text-[#102A43] sm:text-4xl">
               从 AI 工具应用，到商业结果交付
             </h3>
             <p className="mt-5 text-sm leading-7 text-slate-600 sm:text-base sm:leading-8">
@@ -146,6 +147,7 @@ export default function FounderBusinessSection() {
             <div className="relative aspect-[4/3] overflow-hidden rounded-lg border border-[#8CBFFF] bg-white shadow-[0_34px_80px_-52px_rgba(3,55,166,0.62)]">
               <Image
                 src="/brand/about/vantage-wanji-fde-workshop.webp"
+                unoptimized
                 alt="Vantage万极在 AI Business FDE 课程中讲授商业价值交付"
                 fill
                 sizes="(max-width: 1024px) 100vw, 58vw"
@@ -165,6 +167,7 @@ export default function FounderBusinessSection() {
             <div className="relative aspect-[4/3] overflow-hidden rounded-lg border border-[#B7D7FF] bg-[#EAF3FF] shadow-[0_34px_80px_-52px_rgba(3,55,166,0.58)]">
               <Image
                 src="/brand/about/vantage-wanji-business-fde-classroom.webp"
+                unoptimized
                 alt="Vantage万极讲授 AI Business FDE 从技术部署走向商业价值交付"
                 fill
                 sizes="(max-width: 1024px) 100vw, 58vw"
@@ -178,7 +181,7 @@ export default function FounderBusinessSection() {
 
           <div className="lg:col-span-5">
             <div className="text-[11px] font-semibold uppercase text-[#1677FF]">What we do</div>
-            <h3 className="mt-3 text-3xl font-semibold leading-tight text-[#102A43] sm:text-4xl">势途 AI 业务介绍</h3>
+            <h3 className="geo-display-title mt-3 text-3xl font-semibold leading-tight text-[#102A43] sm:text-4xl">势途 AI 业务介绍</h3>
             <p className="mt-5 text-sm leading-7 text-slate-600 sm:text-base sm:leading-8">
               势途 AI 围绕品牌与个人 IP 在生成式搜索中的可见、可信与推荐，提供从检测、诊断、策略到内容生产和执行反馈的 GEO 全链路工具与运营服务。
             </p>

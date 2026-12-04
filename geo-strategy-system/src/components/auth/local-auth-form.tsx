@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useState } from "react"
+import { useCallback, useState, useSyncExternalStore } from "react"
 import Image from "next/image"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
@@ -9,6 +9,7 @@ import { EmailVerificationField } from "@/components/auth/email-verification-fie
 import { toUserFacingError } from "@/lib/user-facing-errors"
 
 type Mode = "sign-in" | "sign-up"
+const subscribeToMount = () => () => {}
 
 export function LocalAuthForm({
   mode,
@@ -21,6 +22,7 @@ export function LocalAuthForm({
 }) {
   const [error, setError] = useState("")
   const [pending, setPending] = useState(false)
+  const ready = useSyncExternalStore(subscribeToMount, () => true, () => false)
   const [email, setEmail] = useState("")
   const [verificationCode, setVerificationCode] = useState("")
   const [signInMethod, setSignInMethod] = useState<"password" | "code">("password")
@@ -38,7 +40,7 @@ export function LocalAuthForm({
     const form = new FormData(event.currentTarget)
     const payload = {
       name: String(form.get("name") || ""),
-      email,
+      email: String(form.get("email") || ""),
       password: String(form.get("password") || ""),
       inviteCode: String(form.get("inviteCode") || ""),
       verificationCode,
@@ -87,7 +89,7 @@ export function LocalAuthForm({
         <div className="flex items-center gap-3">
           <span className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white p-1.5 shadow-sm ring-1 ring-[#D6E7FF]">
             <Image
-              src="/brand/shitu-lockup-transparent-v2.png"
+              src="/brand/shitu-lockup-transparent-v2.png" unoptimized
               alt="势途 Logo"
               width={1173}
               height={1341}
@@ -104,7 +106,7 @@ export function LocalAuthForm({
 
       <div className="px-6 py-6 sm:px-7 sm:py-7">
         <div className="mb-6">
-          <h1 className="text-2xl font-bold text-slate-950">
+          <h1 className="geo-display-title text-2xl font-bold text-slate-950">
             {isSignUp ? "注册势途 GEO" : "登录势途 GEO"}
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-slate-500">
@@ -112,7 +114,7 @@ export function LocalAuthForm({
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form method="post" onSubmit={handleSubmit} className="space-y-4">
         {!isSignUp && (
           <div className="grid h-10 grid-cols-2 rounded-lg bg-slate-100 p-1" role="tablist" aria-label="登录方式">
             <button
@@ -261,7 +263,7 @@ export function LocalAuthForm({
 
         <button
           type="submit"
-          disabled={pending}
+          disabled={!ready || pending}
           className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-[#1677FF] to-[#00C8FF] text-sm font-semibold text-white shadow-md shadow-blue-500/20 transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-70"
         >
           {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowRight className="h-4 w-4" />}

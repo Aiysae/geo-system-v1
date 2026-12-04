@@ -1,10 +1,13 @@
 "use client"
 
-import { useMemo, useRef, useState, type CSSProperties } from "react"
+import { downloadBlob } from "@/lib/browser-download"
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
+import { useRouter, useSearchParams } from "next/navigation"
 import ReactMarkdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 import {
   CheckCircle2,
+  ChevronDown,
   Clipboard,
   Code2,
   Copy,
@@ -13,11 +16,17 @@ import {
   FileCode2,
   FileDown,
   FileText,
+  Loader2,
+  Send,
   Palette,
 } from "lucide-react"
 import ArticleDistributionButton from "@/components/article/article-distribution-button"
+import ArticleToImageTextButton from "@/components/article/article-to-image-text-button"
+import { ModuleIcon } from "@/components/ui/module-icon"
 import { extractMarkdownTitle, parsePublishTags } from "@/lib/article-publishing/content"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
+import { apiFetch, readApiJson } from "@/lib/api-fetch"
+import { toUserFacingError } from "@/lib/user-facing-errors"
 import { Textarea } from "@/components/ui/textarea"
 import type { ArticleDistributionMetadata } from "@/types"
 import { parseBrandVideoScript } from "@/lib/article-video-script"
@@ -35,6 +44,8 @@ interface Props {
   placeholder: string
   contentKind?: "article" | "video_script"
   clientId: string
+  audiencePersonaId?: string
+  personalWorkspace?: boolean
   publishing?: ArticleDistributionMetadata
 }
 
@@ -323,7 +334,10 @@ export default function ArticleMarkdownWorkspace({
   contentKind = "article",
   publishing,
   clientId,
+  audiencePersonaId,
+  personalWorkspace = false,
 }: Props) {
+  const teamId = useSearchParams().get("teamId") || undefined
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("edit")
   const [themeKey, setThemeKey] = useState<ThemeKey>("default")
   const [copyState, setCopyState] = useState<CopyState>("idle")
@@ -406,26 +420,42 @@ export default function ArticleMarkdownWorkspace({
             <div className="text-[11px] text-slate-500">{statusText}</div>
           </div>
           <div className="flex flex-wrap gap-2">
-            {!isVideoScript && <ArticleDistributionButton
-              disabled={!hasContent}
-              request={{
-                kind: "current",
-                clientId,
-                title: publishing?.title?.trim() || extractMarkdownTitle(value, title),
-                markdown: value,
-                metadata: {
-                  digest: publishing?.digest,
-                  tags: parsePublishTags(publishing?.tags || ""),
-                  coverUrl: publishing?.coverUrl,
-                  original: publishing?.original,
-                },
-              }}
-            />}
-            <Button size="sm" variant="outline" onClick={copyMarkdown} disabled={!hasContent}>
+            {!isVideoScript && hasContent && <ArticleToImageTextButton clientId={clientId} audiencePersonaId={audiencePersonaId} title={publishing?.title?.trim() || extractMarkdownTitle(value, title)} markdown={value} />}
+            {!isVideoScript && hasContent && (
+              <details className="relative">
+                <summary className={`${buttonVariants({ size: "sm" })} cursor-pointer list-none [&::-webkit-details-marker]:hidden`}>
+                  <Send className="h-3.5 w-3.5" />去发布<ChevronDown className="h-3.5 w-3.5" />
+                </summary>
+                <div className="absolute left-0 top-full z-20 mt-2 w-64 sm:left-auto sm:right-0 max-w-[calc(100vw-3rem)] space-y-2 rounded-lg border border-slate-200 bg-white p-3 shadow-lg">
+                  <p className="text-xs leading-5 text-slate-500">保存当前编辑版，进入目标页核稿后发布。</p>
+                  <ArticleDistributionButton className="w-full"
+                    request={{
+                      kind: "current",
+                      clientId,
+                      title: publishing?.title?.trim() || extractMarkdownTitle(value, title),
+                      markdown: value,
+                      metadata: {
+                        digest: publishing?.digest,
+                        tags: parsePublishTags(publishing?.tags || ""),
+                        coverUrl: publishing?.coverUrl,
+                        original: publishing?.original,
+                      },
+                    }}
+                  >自有账号</ArticleDistributionButton>
+                  {(personalWorkspace || teamId) && <PremiumArticleDestinations
+                    clientId={clientId}
+                    teamId={teamId}
+                    title={publishing?.title?.trim() || extractMarkdownTitle(value, title)}
+                    article={value}
+                  />}
+                </div>
+              </details>
+            )}
+            {hasContent && <Button size="sm" variant="outline" onClick={copyMarkdown} disabled={!hasContent}>
               {copyState === "markdown" ? <CheckCircle2 className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
               {copyState === "markdown" ? "已复制" : isVideoScript ? "复制全文" : "复制文章"}
-            </Button>
-            {isVideoScript ? (
+            </Button>}
+            {hasContent && (isVideoScript ? (
               <>
                 <Button size="sm" variant="outline" onClick={() => void copyVideoSection("body")} disabled={!videoScript.body}>
                   {copyState === "body" ? <CheckCircle2 className="h-3.5 w-3.5" /> : <Clipboard className="h-3.5 w-3.5" />}
@@ -441,12 +471,12 @@ export default function ArticleMarkdownWorkspace({
                 {copyState === "html" ? <CheckCircle2 className="h-3.5 w-3.5" /> : <Clipboard className="h-3.5 w-3.5" />}
                 {copyState === "html" ? "已复制" : "复制排版"}
               </Button>
-            )}
+            ))}
           </div>
         </div>
 
         <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
-          <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1 text-xs font-semibold md:w-[330px]">
+          <div className={`grid ${hasContent ? "grid-cols-3" : "grid-cols-2"} gap-1 rounded-xl bg-slate-100 p-1 text-xs font-semibold md:w-[330px]`}>
             <button type="button" onClick={() => setActiveTab("edit")} className={tabClass(activeTab === "edit")}>
               <Code2 className="h-3.5 w-3.5" />
               编辑
@@ -455,13 +485,13 @@ export default function ArticleMarkdownWorkspace({
               <Eye className="h-3.5 w-3.5" />
               预览
             </button>
-            <button type="button" onClick={() => setActiveTab("export")} className={tabClass(activeTab === "export")}>
+            {hasContent && <button type="button" onClick={() => setActiveTab("export")} className={tabClass(activeTab === "export")}>
               <Download className="h-3.5 w-3.5" />
               导出
-            </button>
+            </button>}
           </div>
 
-          {!isVideoScript && <label className="flex items-center gap-2 text-xs text-slate-500">
+          {!isVideoScript && hasContent && activeTab === "preview" && <label className="flex items-center gap-2 text-xs text-slate-500">
             <Palette className="h-3.5 w-3.5 text-orange-500" />
             <select
               value={themeKey}
@@ -549,6 +579,60 @@ export default function ArticleMarkdownWorkspace({
       </div>
     </section>
   )
+}
+
+function PremiumArticleDestinations({ clientId, teamId, title, article }: { clientId: string; teamId?: string; title: string; article: string }) {
+  const router = useRouter()
+  const scopeKey = `${teamId || "owner"}:${clientId}`
+  const [activeScope, setActiveScope] = useState<{ key: string; canSite: boolean } | null>(null)
+  const [savingFor, setSavingFor] = useState<"media" | "site" | null>(null)
+  const [error, setError] = useState("")
+  useEffect(() => {
+    const controller = new AbortController()
+    const query = teamId ? "?" + new URLSearchParams({ teamId }) : ""
+    fetch(`/api/account/premium/${encodeURIComponent(clientId)}${query}`, { cache: "no-store", signal: controller.signal })
+      .then(async response => response.ok ? await response.json() : null)
+      .then(data => {
+        if (!controller.signal.aborted) setActiveScope(data?.subscription?.status === "active"
+          ? { key: scopeKey, canSite: !teamId || data.canHandoffToSite === true } : null)
+      })
+      .catch(() => { /* The destination verifies access again before showing saved drafts. */ })
+    return () => controller.abort()
+  }, [clientId, teamId, scopeKey])
+
+  async function saveAndOpen(destination: "media" | "site") {
+    if (savingFor || (teamId && (destination !== "site" || !activeScope?.canSite))) return
+    setSavingFor(destination)
+    setError("")
+    try {
+      const response = await apiFetch("/api/article-generation/handoff", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clientId, title, article, teamId, destination }),
+      })
+      const saved = await readApiJson<{ outputId?: string; error?: string }>(response, "保存当前稿件")
+      if (!response.ok || !saved.outputId) throw new Error(saved.error || "稿件尚未保存，请重试")
+      const params = new URLSearchParams({ source: "workspace", output: saved.outputId })
+      if (teamId) params.set("teamId", teamId)
+      if (destination === "site") params.set("tab", "articles")
+      // Keep the document alive so workspace cleanup can finish its pending save.
+      router.push(`/account/premium/${encodeURIComponent(clientId)}/${destination}?${params}`)
+    } catch (failure) {
+      setError(toUserFacingError(failure, { fallback: "稿件尚未保存，请留在本页重试。", subject: "保存当前稿件" }))
+      setSavingFor(null)
+    }
+  }
+
+  if (activeScope?.key !== scopeKey) return null
+  return <div className="space-y-2">
+    {!teamId && <Button type="button" size="sm" variant="outline" className="w-full" disabled={Boolean(savingFor)} onClick={() => void saveAndOpen("media")}>
+      {savingFor === "media" ? <Loader2 className="animate-spin" /> : <ModuleIcon module="media" />}{savingFor === "media" ? "正在保存…" : "新闻 / 商业媒体"}
+    </Button>}
+    {activeScope.canSite && <Button type="button" size="sm" variant="outline" className="w-full" disabled={Boolean(savingFor)} onClick={() => void saveAndOpen("site")}>
+      {savingFor === "site" ? <Loader2 className="animate-spin" /> : <ModuleIcon module="site" />}{savingFor === "site" ? "正在保存…" : "品牌官网"}
+    </Button>}
+    {error && <p role="alert" className="text-xs leading-5 text-rose-700">{error}</p>}
+  </div>
 }
 
 function MarkdownPreview({
@@ -688,17 +772,6 @@ function buildStandaloneHtml(title: string, bodyHtml: string, theme: MarkdownThe
 ${bodyHtml}
 </body>
 </html>`
-}
-
-function downloadBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement("a")
-  a.href = url
-  a.download = filename
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
-  URL.revokeObjectURL(url)
 }
 
 function escapeHtml(value: string): string {

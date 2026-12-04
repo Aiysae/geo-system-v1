@@ -178,6 +178,22 @@ assert.deepEqual(unverifiedStrictCapacity, {
   quotaGroupCount: 0,
 })
 
+// Changing the search engine keeps the previous detection-module boundary.
+const chatDetectionRequest = {
+  vendor: "qwen" as const, module: "penetration" as const,
+  requiredCapabilities: ["chat" as const], waitTimeoutMs: 0,
+}
+const permittedChatLease = await acquireAiCredential({ ...chatDetectionRequest, model: "qwen-plus" })
+assert.equal(permittedChatLease.credential.id, second.id,
+  "only the existing verified-native model exception admits an unticked Qwen account")
+await permittedChatLease.release()
+assert.equal((await getAiCredentialPoolCapacity({ ...chatDetectionRequest, model: "qwen-max" })).candidateCount, 0,
+  "the native exception does not admit another allowed but unverified generation model")
+assert.equal((await getAiCredentialPoolCapacity(chatDetectionRequest)).candidateCount, 1,
+  "chat verification alone must not admit an article-only Qwen account")
+assert.equal((await getAiCredentialPoolCapacity({ vendor: "qwen", module: "penetration" })).candidateCount, 0,
+  "the retained native exception applies only to the explicit chat-generation route")
+
 const runtimeAfterSuccess = await getAiCredentialRuntime(second.id)
 assert.equal(runtimeAfterSuccess.healthStatus, "healthy")
 assert.equal(runtimeAfterSuccess.lastLatencyMs, 88)
@@ -309,6 +325,105 @@ await assert.rejects(
   /任务较多/,
   "strict Kimi tasks must reserve two upstream calls per account",
 )
+
+// Production shape: Doubao 4 has detection permission and a stale native
+// ToolNotOpen failure; Doubao 3 has healthy chat but no detection permission.
+const { buildAiCredentialRouteIdentity, recordAiCredentialRouteFailure } = await import("../src/lib/ai-credential-route-health")
+const { classifyAiCredentialFailure } = await import("../src/lib/ai-credential-failure-classifier")
+const doubaoAccounts = []
+for (const number of [3, 4]) {
+  const account = await saveAiCredential({
+    vendor: "doubao", name: `豆包 ${number} 号`, accountLabel: `${number} 号`,
+    apiKey: `test-doubao-${number}`, enabled: false,
+    baseUrl: "https://ark.cn-beijing.volces.com/api/v3", chatPath: "/chat/completions",
+    allowedModels: ["doubao-seed-test"], allowedModules: number === 4 ? ["penetration"] : ["article"],
+    declaredCapabilities: ["chat"],
+  }, "test")
+  await updateAiCredentialHealth(account.id, { status: "healthy", verifiedCapabilities: ["chat"], consecutiveFailures: 0 })
+  await setAiCredentialEnabled(account.id, true, "test")
+  doubaoAccounts.push(await getAiCredentialRuntime(account.id))
+}
+await recordAiCredentialRouteFailure(buildAiCredentialRouteIdentity(doubaoAccounts[1], {
+  module: "penetration", model: "doubao-seed-test", requiredCapabilities: ["native_web", "auditable_sources"],
+}), classifyAiCredentialFailure(new Error("HTTP 404 ToolNotOpen: web search is not activated")))
+const doubaoChatRequest = {
+  vendor: "doubao" as const, module: "penetration" as const, model: "doubao-seed-test",
+  requiredCapabilities: ["chat" as const], waitTimeoutMs: 0,
+}
+assert.equal((await getAiCredentialPoolCapacity(doubaoChatRequest)).candidateCount, 1)
+const doubaoChatLease = await acquireAiCredential(doubaoChatRequest)
+assert.equal(doubaoChatLease.credential.id, doubaoAccounts[1].id,
+  "native ToolNotOpen leaves the permitted account's verified chat available; the unticked account stays excluded")
+await doubaoChatLease.release()
+
+const deepseek = await saveAiCredential({
+  vendor: "deepseek", name: "DeepSeek 搜索", accountLabel: "搜索", apiKey: "test-search-only-key", enabled: false,
+  baseUrl: "https://api.deepseek.com", chatPath: "/chat/completions", allowedModels: ["deepseek-chat"],
+  allowedModules: ["penetration"], declaredCapabilities: ["chat"],
+}, "test")
+await updateAiCredentialHealth(deepseek.id, { status: "healthy", verifiedCapabilities: ["chat"], consecutiveFailures: 0 })
+await setAiCredentialEnabled(deepseek.id, true, "test")
+const { getPenetrationModelReadinessDetail } = await import("../src/lib/penetration/model-readiness")
+const detail = await getPenetrationModelReadinessDetail("doubao")
+assert.equal(detail.ready, true)
+assert.deepEqual(detail.warnings, [], "the new chat route does not report old native-search permission failures")
+
+// An unticked legacy account may fall back only within its verified-native
+// models; the global default or preferred model cannot expand its permission.
+await setAiCredentialEnabled(doubaoAccounts[1].id, false, "test")
+const legacy = await saveAiCredential({
+  vendor: "doubao", name: "豆包原生例外", accountLabel: "原生例外", apiKey: "test-doubao-legacy", enabled: false,
+  baseUrl: "https://ark.cn-beijing.volces.com/api/v3", chatPath: "/chat/completions",
+  allowedModels: ["doubao-unverified-test", "doubao-verified-test"], allowedModules: ["article"],
+  declaredCapabilities: ["chat", "native_web", "auditable_sources"],
+}, "test")
+await updateAiCredentialHealth(legacy.id, {
+  status: "healthy", verifiedCapabilities: ["chat", "native_web", "auditable_sources"],
+  verifiedWebModels: ["doubao-verified-test"], consecutiveFailures: 0,
+})
+await setAiCredentialEnabled(legacy.id, true, "test")
+assert.equal((await getAiCredentialPoolCapacity({ ...doubaoChatRequest, model: "doubao-unverified-test" })).candidateCount, 0)
+const { ADAPTERS } = await import("../src/lib/llm")
+const { runAdapterCredentialPoolChat } = await import("../src/lib/ai-credential-adapter")
+const originalDoubaoChat = ADAPTERS.doubao.chat
+try {
+  ADAPTERS.doubao.chat = async args => {
+    assert.equal(args.runtimeOverride?.model, "doubao-verified-test")
+    assert.equal(args.penetrationSearchProvider, "deepseek")
+    return "fixture answer"
+  }
+  await runAdapterCredentialPoolChat("doubao", "penetration", {
+    system: "", user: "有哪些监理公司？", mode: "consumer", forceWebSearch: true,
+    rawQuestionOnly: true, officialWebOnly: true, requireWebEvidence: true,
+    preferredModel: "doubao-unverified-test",
+  })
+} finally {
+  ADAPTERS.doubao.chat = originalDoubaoChat
+}
+await recordAiCredentialFailure(await getAiCredentialRuntime(deepseek.id), new Error("HTTP 402 insufficient balance"), {
+  module: "penetration", model: "deepseek-chat", requiredCapabilities: ["chat"],
+})
+const blockedSearch = await getPenetrationModelReadinessDetail("doubao")
+assert.equal(blockedSearch.ready, false)
+assert.match(blockedSearch.reason || "", /DeepSeek 搜索账号.*欠费|DeepSeek 搜索账号.*余额/)
+const strictQuestion = {
+  system: "", user: "有哪些监理公司？", mode: "consumer" as const, forceWebSearch: true,
+  rawQuestionOnly: true, officialWebOnly: true, requireWebEvidence: true,
+}
+let unexpectedDispatches = 0
+try {
+  ADAPTERS.doubao.chat = async () => {
+    unexpectedDispatches++
+    throw new Error("unavailable pools must not dispatch upstream")
+  }
+  await assert.rejects(runAdapterCredentialPoolChat("doubao", "penetration", strictQuestion),
+    /DeepSeek 搜索账号.*欠费|DeepSeek 搜索账号.*余额/)
+  await setAiCredentialEnabled(legacy.id, false, "test")
+  await assert.rejects(runAdapterCredentialPoolChat("doubao", "penetration", strictQuestion), /豆包生成账号/)
+  assert.equal(unexpectedDispatches, 0)
+} finally {
+  ADAPTERS.doubao.chat = originalDoubaoChat
+}
 
 rmSync(tempDir, { recursive: true, force: true })
 console.log("AI multi-account credential storage, encryption, routing and shared quota gates passed")

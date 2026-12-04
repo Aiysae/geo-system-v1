@@ -8,6 +8,7 @@ export type TaskCenterModule =
   | "report"
 
 export type TaskCenterSource =
+  | "geoWorkflow"
   | "background"
   | "penetration"
   | "difficulty"

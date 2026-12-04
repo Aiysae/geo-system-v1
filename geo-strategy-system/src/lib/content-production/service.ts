@@ -6,6 +6,7 @@ import {
   createArticleBatch,
   getArticleBatch,
 } from "@/lib/article-batches/manager"
+import { requireConfirmedAudiencePersona, formatAudiencePersona, withoutAudiencePersonas } from "@/lib/audience-personas"
 import type { ArticleBatchBasePayload } from "@/lib/article-batches/store"
 import { DEFAULT_ARTICLE_MODEL_PROVIDER } from "@/lib/article-model-default"
 import { resolveArticleModel } from "@/lib/article-models"
@@ -88,6 +89,7 @@ export interface StartContentProductionInput {
   dateFrom: string
   dateTo: string
   selectedPlatformKeys?: string[]
+  audiencePersonaId?: string
   modelProvider?: ArticleModelProviderKey
   model?: string
 }
@@ -119,6 +121,7 @@ export async function startContentProductionRun(
     throw new Error(`有 ${missingQuestions.length} 项内容没有关联疑问句，请用最新关键词策略重新生成发布规划`)
   }
 
+  const persona = requireConfirmedAudiencePersona(input.client.knowledgeBase?.audiencePersonas, input.audiencePersonaId)
   const run: ContentProductionRun = {
     id: `cprod_${randomUUID().replace(/-/g, "")}`,
     ownerUserId: input.ownerUserId,
@@ -134,6 +137,8 @@ export async function startContentProductionRun(
     dateFrom: input.dateFrom,
     dateTo: input.dateTo,
     selectedPlatformKeys: input.selectedPlatformKeys || [],
+    audiencePersonaId: persona?.id,
+    audiencePersonaContext: persona ? formatAudiencePersona(persona) : undefined,
     modelProvider: resolvedModel.providerKey,
     model: resolvedModel.model,
     status: "preparing",
@@ -307,6 +312,8 @@ async function launchContentProductionRun(source: ContentProductionRun): Promise
     modelProvider: resolvedModel.providerKey,
     model: resolvedModel.model,
     comparisonBrands,
+    audiencePersonaId: latest.audiencePersonaId,
+    audiencePersonaContext: latest.audiencePersonaContext,
   })
   const errors: string[] = []
 
@@ -667,6 +674,8 @@ function productionBasePayload(
     modelProvider: ArticleModelProviderKey
     model: string
     comparisonBrands: ArticleComparisonBrand[]
+    audiencePersonaId?: string
+    audiencePersonaContext?: string
   },
 ): ArticleBatchBasePayload {
   const saved = client.articleGeneration
@@ -688,12 +697,14 @@ function productionBasePayload(
     advantages: "",
     comparisonBrands: model.comparisonBrands,
     methodology: normalizeArticleMethodologySelection(saved?.methodology),
-    knowledgeBase: normalizeClientKnowledgeBase(client.knowledgeBase, {
+    knowledgeBase: normalizeClientKnowledgeBase(model.audiencePersonaId
+      ? { ...withoutAudiencePersonas(client.knowledgeBase), audiences: [] } : withoutAudiencePersonas(client.knowledgeBase), {
       subjectType,
       subjectName: client.ourBrand || client.name,
       aliases: client.brandAliases,
     }),
-    audience: saved?.audience || "",
+    audience: model.audiencePersonaContext || saved?.audience || "",
+    audiencePersonaId: model.audiencePersonaId,
     extraRequirements: saved?.extraRequirements || "",
     videoScriptConfig: normalizeArticleVideoScriptConfig(saved?.videoScriptConfig, {
       coreProductService: saved?.business || client.industry,

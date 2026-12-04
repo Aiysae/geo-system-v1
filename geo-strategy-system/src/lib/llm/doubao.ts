@@ -1,9 +1,11 @@
+import { nativeCityTool } from "./quote-geo-tool"
 import { emitTokenUsage, fastJudgeExtraBody, openaiCompatChat, type ChatArgs, type RawChatCompletion } from "./openai-compat"
-import { getAiProviderRuntimeSetting } from "@/lib/ai-settings"
+import { buildAiChatUrl, getAiProviderRuntimeSetting } from "@/lib/ai-settings"
 import { getChatRuntimeSetting } from "@/lib/llm/runtime-config"
 import { extractSourcesFromUnknown } from "./source-extract"
-import { emitPenetrationRequestAudit } from "./blind-request-audit"
+import { completedNativeSearch, attachSearchLocationReceipt, emitPenetrationRequestAudit, isStrictPenetrationBlindArgs } from "./blind-request-audit"
 import { sanitizeAiUpstreamMessage } from "@/lib/ai-secrets"
+import { chatWithDeepSeekQuestionSearch } from "./auditable-external-search"
 
 // 豆包 (Volcengine Ark) 适配器
 //
@@ -11,10 +13,10 @@ import { sanitizeAiUpstreamMessage } from "@/lib/ai-secrets"
 //   1) Bot/Agent（推荐）—— /api/v3/bots/chat/completions，model=bot-xxxx。
 //      在火山方舟控制台为 Bot 挂载"联网搜索"插件后，调用即享原生联网。
 //   2) Endpoint Inference —— /api/v3/chat/completions，model=ep-xxxx。
-//      Endpoint 本身没有官方联网插件。疑问句检测严格模式禁止再用本地 search_web 兜底。
+//      严格疑问句检测由账号池指定 DeepSeek 搜索，模型仍由豆包生成。
 //
 // 因此：
-//   - 渗透率客观盲测：只走挂载官方联网搜索插件的干净 Bot/Agent。
+//   - 原生联网能力验证：仍走 Responses 官方 web_search。
 //   - 非盲测调研/分析：优先走 Bot，吃 Bot 的原生联网插件。
 //
 // 参考文档：
@@ -74,17 +76,7 @@ async function chatDoubaoResponses(args: ChatArgs, apiKey: string, model: string
   const abortFromParent = () => controller.abort()
   args.signal?.addEventListener("abort", abortFromParent, { once: true })
   const timer = setTimeout(() => controller.abort(), timeoutMs)
-  const location = args.userLocation?.region || args.userLocation?.city
-    ? {
-        user_location: {
-          type: "approximate",
-          country: "中国",
-          ...(args.userLocation.region ? { region: args.userLocation.region } : {}),
-          ...(args.userLocation.city ? { city: args.userLocation.city } : {}),
-        },
-      }
-    : {}
-  const tools = [{ type: "web_search", ...location }]
+  const tools = [nativeCityTool("doubao_native", args.userLocation)]
   const payload = {
     model,
     ...(!args.rawQuestionOnly && args.system.trim()
@@ -99,7 +91,7 @@ async function chatDoubaoResponses(args: ChatArgs, apiKey: string, model: string
     // 64s per answer against 14-30s, with the same searches.
     ...(args.rawQuestionOnly ? { thinking: { type: "disabled" } } : {}),
   }
-  emitPenetrationRequestAudit(args, {
+  const audit = emitPenetrationRequestAudit(args, {
     endpoint: RESPONSES_URL,
     model,
     modelProvider: "volcengine_ark",
@@ -136,6 +128,7 @@ async function chatDoubaoResponses(args: ChatArgs, apiKey: string, model: string
     const answer = arkResponseText(data)
     const sources = extractSourcesFromUnknown(data, args.user)
     const searchExecuted = (data.output || []).some(output => output.type === "web_search_call")
+    attachSearchLocationReceipt(audit, payload.tools, data.id, (data.output || []).some(completedNativeSearch))
     args.onSearchSources?.({
       query: args.user,
       sources,
@@ -170,6 +163,23 @@ export async function chatDoubao(args: ChatArgs): Promise<string> {
   const key = config.apiKey
   const bot = typeof config.extra.botId === "string" ? config.extra.botId : ""
   const endpoint = config.model
+
+  if (args.penetrationSearchProvider === "deepseek" && isStrictPenetrationBlindArgs(args)) {
+    if (!isRawArkModel(endpoint)) {
+      throw new Error(`豆包严格联网需要 doubao- 或 ep- 开头的生成模型，当前为「${endpoint || "空"}」。`)
+    }
+    return chatWithDeepSeekQuestionSearch({
+      args,
+      endpoint: buildAiChatUrl(config),
+      apiKey: key,
+      model: endpoint,
+      label: "豆包",
+      modelProvider: "volcengine_ark",
+      requestTimeoutSec: args.timeoutSec ?? config.timeout,
+      temperature: args.temperature,
+      extraBody: { thinking: { type: "disabled" } },
+    })
+  }
 
   if (args.forceWebSearch) {
     return chatDoubaoResponses(args, key, endpoint, args.timeoutSec ?? config.timeout)

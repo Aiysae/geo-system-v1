@@ -4,7 +4,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
-import { Target, ChevronDown, ChevronLeft, ChevronRight, MessageSquare, Globe2, CheckCircle2, RefreshCw, Pencil, Search, X } from "lucide-react"
+import { ChevronDown, ChevronLeft, ChevronRight, MessageSquare, Globe2, CheckCircle2, RefreshCw, Pencil, Search, X } from "lucide-react"
+import { ModuleBadge } from "@/components/ui/module-icon"
 import BatchInputPanel from "./batch-input-panel"
 import PenetrationResultSummary from "./result-summary"
 import PenetrationDonut from "./penetration-donut"
@@ -16,18 +17,20 @@ import PenetrationAutomationPanel from "./automation-panel"
 import BrandModelMatrix from "./brand-model-matrix"
 import ModelHealthPanel, { type ModelRerunRequest } from "./model-health-panel"
 import ModelRerunReview from "./model-rerun-review"
+import ModelRerunDialog from "./model-rerun-dialog"
 import ShareLinkPanel from "./share-link-panel"
 import QuestionRankingPanel from "./question-ranking-panel"
 import ExcludedSubjectsPanel from "./excluded-subjects-panel"
 import { useGlobalExcludedSubjects } from "@/hooks/use-global-excluded-subjects"
 import BrandShareOfVoice from "@/components/dashboard/brand-share-of-voice"
 import KeywordCompetition from "@/components/dashboard/keyword-competition"
-import ModelAvatar from "@/components/model-avatar"
+import { ModelIdentity } from "@/components/model-identity"
 import { InlineMobileAnswer, matchingIndex } from "./mobile-answer-view"
-import { MODEL_LABELS } from "@/lib/model-labels"
+import { detectedSearchLabel, MODEL_LABELS } from "@/lib/model-labels"
 import { apiFetch, readApiJson } from "@/lib/api-fetch"
 import { createBackgroundRequestId, createIdempotentApiJob } from "@/lib/background-job-client"
 import { aggregatePenetration } from "@/lib/score-utils"
+import { questionIdentityKey } from "@/lib/penetration/sample-design"
 import { getClientSubjectType } from "@/lib/analysis-subject"
 import { isSameSubject } from "@/lib/subject-canonicalization"
 import {
@@ -78,6 +81,13 @@ type PenetrationRunParams = {
   }>
 }
 
+type QuestionRerunRequest = Omit<ModelRerunRequest, "model" | "questions"> & {
+  question: string
+  models: ModelKey[]
+}
+
+type RunningRerun = { models: ModelKey[]; question?: string }
+
 export default function PenetrationModule({
   client,
   onChangeClient,
@@ -87,6 +97,7 @@ export default function PenetrationModule({
   canManageAutomation = true,
   teamId,
 }: Props) {
+  const questionListId = useId()
   const subjectType = getClientSubjectType(client)
   const [loading, setLoading] = useState(Boolean(client.penetrationJobId))
   const [error, setError] = useState<string | null>(null)
@@ -98,11 +109,11 @@ export default function PenetrationModule({
   const [reanalyzingBrands, setReanalyzingBrands] = useState(false)
   const [retestingSampleId, setRetestingSampleId] = useState<string | null>(null)
   const [retryableSlots, setRetryableSlots] = useState<PenetrationRetryableSlot[]>([])
-  // Single-model re-runs, several side by side. The server keeps the list on
+  // Scoped re-runs, several side by side. The server keeps the list on
   // the client; these cover the moments before the page hears of it.
   const [startedReruns, setStartedReruns] = useState<string[]>([])
   const [hiddenReruns, setHiddenReruns] = useState<string[]>([])
-  const [rerunningModels, setRerunningModels] = useState<Partial<Record<string, ModelKey>>>({})
+  const [runningReruns, setRunningReruns] = useState<Partial<Record<string, RunningRerun>>>({})
   const publishedResultAtRef = useRef(client.penetration?.generatedAt || "")
   const detectionConfigId = useId()
   const detectionConfigRef = useRef<HTMLDetailsElement>(null)
@@ -149,7 +160,8 @@ export default function PenetrationModule({
           failedPolls = 0
           // A re-run started before re-runs ran side by side holds this
           // marker; its own panel follows it, and the page stays free.
-          if (job.operation === "model_rerun" && (job.status === "queued" || job.status === "running")) {
+          const isRerun = job.operation === "model_rerun" || job.operation === "question_rerun"
+          if (isRerun && (job.status === "queued" || job.status === "running")) {
             setLoading(false)
             setProgressLabel("")
             setStartedReruns(current => current.includes(job.id) ? current : [...current, job.id])
@@ -162,18 +174,19 @@ export default function PenetrationModule({
           setModelProgress(job.modelProgress || {})
           setProgressLabel(formatPenetrationJobProgress(job))
 
-          if (job.result && job.result.generatedAt !== publishedResultAtRef.current) {
+          if (job.result && (isRerun
+            ? !publishedResultAtRef.current || Date.parse(job.result.generatedAt) > Date.parse(publishedResultAtRef.current)
+            : job.result.generatedAt !== publishedResultAtRef.current)) {
             publishedResultAtRef.current = job.result.generatedAt
             onChangeClient({ penetration: job.result })
           }
 
           // A single-model re-run either replaced the answers or awaits a decision;
           // the review panel takes it from here.
-          if (job.operation === "model_rerun" && ["succeeded", "blocked", "failed", "cancelled"].includes(job.status)) {
+          if (isRerun && ["succeeded", "blocked", "failed", "cancelled"].includes(job.status)) {
             const decision = job.modelRerun?.decision
-            const label = job.modelRerun ? MODEL_LABELS[job.modelRerun.model] : "模型"
+            const label = job.modelRerun?.question ? "本题" : job.modelRerun ? MODEL_LABELS[job.modelRerun.model] : "模型"
             onChangeClient({
-              ...(job.result ? { penetration: job.result } : {}),
               penetrationJobId: undefined,
             })
             if (decision === "pending" || decision === "applied") {
@@ -376,15 +389,25 @@ export default function PenetrationModule({
 
   // A re-run runs beside the others and leaves the page free; it has its own
   // progress and comparison panel.
-  async function handleModelRerun(request: ModelRerunRequest) {
-    if (loading || !canExecute || Object.values(rerunningModels).includes(request.model)) return
+  async function handleModelRerun(request: ModelRerunRequest | QuestionRerunRequest) {
+    const question = "question" in request ? request.question : undefined
+    const models = "model" in request ? [request.model] : request.models
+    const questions = "questions" in request ? request.questions : [request.question]
+    const conflicting = Object.values(runningReruns).some(rerun => rerun && (
+      question
+        ? !rerun.question || questionIdentityKey(rerun.question) === questionIdentityKey(question)
+        : Boolean(rerun.question) || models.some(model => rerun.models.includes(model))
+    ))
+    if (loading || !canExecute || conflicting) return
+    const startingKey = `starting:${question ? `question:${questionIdentityKey(question)}` : models[0]}`
+    const scope = { models, question }
     setError(null)
-    setRerunningModels(current => ({ ...current, [`starting:${request.model}`]: request.model }))
+    setRunningReruns(current => ({ ...current, [startingKey]: scope }))
     try {
       const job = await createIdempotentApiJob<PenetrationJobRecord & { error?: string }>({
         endpoint: "/api/penetration/jobs",
         requestId: createBackgroundRequestId("penetration"),
-        label: "单模型重新检测任务创建",
+        label: question ? "单句重新检测任务创建" : "单模型重新检测任务创建",
         payload: {
           clientId: client.id,
           subjectType,
@@ -392,12 +415,12 @@ export default function PenetrationModule({
           ourBrand: client.ourBrand,
           brandAliases: client.brandAliases ?? [],
           industry: client.industry,
-          questions: request.questions,
+          questions,
           questionIntents: (client.penetration?.questionIntents || [])
-            .filter(hint => request.questions.includes(hint.question)),
+            .filter(hint => questions.includes(hint.question)),
           competitors: client.competitors,
-          models: [request.model],
-          operation: "model_rerun",
+          models,
+          operation: question ? "question_rerun" : "model_rerun",
           rerunMode: request.mode,
           userLocation: client.penetrationUserLocation,
           samplesPerQuestion: request.samplesPerQuestion,
@@ -405,13 +428,13 @@ export default function PenetrationModule({
       })
       if (!job.id) throw new Error("重新检测未能开始，请稍后重试。")
       setStartedReruns(current => current.includes(job.id) ? current : [...current, job.id])
-      setRerunningModels(current => ({ ...current, [job.id]: request.model }))
+      setRunningReruns(current => ({ ...current, [job.id]: scope }))
     } catch (e) {
       setError(e instanceof Error ? e.message : "重新检测未能开始，请稍后重试。")
     } finally {
-      setRerunningModels(current => {
+      setRunningReruns(current => {
         const next = { ...current }
-        delete next[`starting:${request.model}`]
+        delete next[startingKey]
         return next
       })
     }
@@ -429,23 +452,32 @@ export default function PenetrationModule({
   ])
   const clearRerunReview = useCallback((jobId: string) => {
     setHiddenReruns(current => current.includes(jobId) ? current : [...current, jobId])
-    setRerunningModels(current => {
+    setRunningReruns(current => {
       const next = { ...current }
       delete next[jobId]
       return next
     })
   }, [])
-  const trackRerun = useCallback((jobId: string, model: ModelKey, running: boolean) => {
-    setRerunningModels(current => {
-      if (running === (current[jobId] === model)) return current
+  const trackRerun = useCallback((jobId: string, models: ModelKey[], running: boolean, question?: string) => {
+    setRunningReruns(current => {
+      if (running ? current[jobId]?.models.join() === models.join() && current[jobId]?.question === question : !current[jobId]) return current
       const next = { ...current }
-      if (running) next[jobId] = model
+      if (running) next[jobId] = { models, question }
       else delete next[jobId]
       return next
     })
   }, [])
-  const busyRerunModels = useMemo(() => new Set(Object.values(rerunningModels).filter((model): model is ModelKey => Boolean(model))), [rerunningModels])
-  const applyRerunPenetration = useCallback((penetration: PenetrationResult) => {
+  const busyRerunModels = useMemo(() => new Set(Object.values(runningReruns).flatMap(rerun => rerun?.models || [])), [runningReruns])
+  const busyRerunQuestions = useMemo(() => new Set(Object.values(runningReruns)
+    .flatMap(rerun => rerun?.question ? [questionIdentityKey(rerun.question)] : [])), [runningReruns])
+  const modelRerunActive = Object.values(runningReruns).some(rerun => rerun && !rerun.question)
+  const applyRerunPenetration = useCallback((penetration: PenetrationResult, undoFrom?: string) => {
+    // Parallel jobs can be polled out of order. Undo deliberately restores an
+    // earlier version; an older completion must never replace a newer report.
+    const publishedAt = Date.parse(publishedResultAtRef.current)
+    if (undoFrom
+      ? publishedAt > Date.parse(undoFrom)
+      : Date.parse(penetration.generatedAt) <= publishedAt) return
     publishedResultAtRef.current = penetration.generatedAt
     onChangeClient({ penetration })
   }, [onChangeClient])
@@ -556,6 +588,8 @@ export default function PenetrationModule({
   // 旧报告也在展示时按最新规则重算，避免历史 hitOur=false 把简称命中显示成 0%。
   const pen = useMemo(() => {
     if (!client.penetration) return undefined
+    // Overview access keeps the server's figures but omits raw answers.
+    if (Object.keys(client.penetration.byModel).length === 0) return client.penetration
     return {
       ...client.penetration,
       aggregated: aggregatePenetration(
@@ -583,11 +617,9 @@ export default function PenetrationModule({
     <Card>
       <CardHeader className="flex flex-col gap-3 pb-3 sm:flex-row sm:items-center sm:justify-between">
         <CardTitle className="flex items-center gap-3 text-sm text-slate-800 sm:text-base">
-          <span className="geo-module-icon">
-            <Target className="h-5 w-5 text-white" />
-          </span>
+          <ModuleBadge module="penetration" />
           <span className="geo-module-title min-w-0 text-base sm:text-lg">
-            {subjectType === "person" ? "个人 IP 可见度与同行情报" : "关键词渗透率与竞品情报"}
+            {subjectType === "person" ? "个人 IP 可见度与同行情报" : "AI 疑问句检测"}
           </span>
         </CardTitle>
         {canExecute || !questionReadOnly ? (
@@ -608,7 +640,7 @@ export default function PenetrationModule({
             onStatus={trackRerun}
           />
         ))}
-        {pen ? <PenetrationResultSummary result={pen} /> : null}
+        {pen ? <PenetrationResultSummary result={pen} questionListId={questionListId} showRawAnswers={Object.keys(pen.byModel).length > 0} /> : null}
         <details key={client.id} id={detectionConfigId} ref={detectionConfigRef} open={!pen || loading || Boolean(error) || retryableSlots.length > 0} className="no-print min-w-0 rounded-lg border border-slate-200 bg-slate-50 p-4 sm:p-5">
           <summary className="cursor-pointer text-sm font-semibold text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#1677FF]">检测配置与任务状态</summary>
           <div className="pt-4">
@@ -687,6 +719,7 @@ export default function PenetrationModule({
                 <ShareLinkPanel clientId={client.id} teamId={teamId} reportGeneratedAt={pen.generatedAt} />
               ) : null}
               <PenetrationResultsBody
+                questionListId={questionListId}
                 pen={pen}
                 ourBrand={client.ourBrand}
                 brandAliases={client.brandAliases ?? []}
@@ -706,8 +739,11 @@ export default function PenetrationModule({
                     onRestore: name => void changeExclusion(name, true),
                   },
                   rerunningModels: busyRerunModels,
+                  rerunningQuestions: busyRerunQuestions,
+                  modelRerunActive,
                   defaultSamples: client.penetrationSamplesPerQuestion ?? 1,
                   onRerun: request => void handleModelRerun(request),
+                  onQuestionRerun: request => void handleModelRerun(request),
                   onRetest: handleRetest,
                   retestingSampleId,
                 }}
@@ -749,8 +785,11 @@ export interface PenetrationResultsActions {
   reanalyzingBrands: boolean
   onReanalyzeBrands: () => void
   rerunningModels: ReadonlySet<ModelKey>
+  rerunningQuestions: ReadonlySet<string>
+  modelRerunActive: boolean
   defaultSamples: number
   onRerun: (request: ModelRerunRequest) => void
+  onQuestionRerun: (request: QuestionRerunRequest) => void
   onRetest: (model: ModelKey, item: PenetrationItem, sampleKey: string) => void
   retestingSampleId: string | null
   exclusions: {
@@ -768,6 +807,7 @@ export interface PenetrationResultsActions {
  * answer. Without actions it is read-only, as on a shared link.
  */
 export function PenetrationResultsBody({
+  questionListId,
   pen,
   ourBrand,
   brandAliases,
@@ -775,6 +815,7 @@ export function PenetrationResultsBody({
   subjectType,
   actions,
 }: {
+  questionListId?: string
   pen: PenetrationResult
   ourBrand: string
   brandAliases: string[]
@@ -786,6 +827,8 @@ export function PenetrationResultsBody({
   const loading = actions?.loading ?? false
   // A question picked in the per-question panel narrows the raw answers to it.
   const [answerQuestion, setAnswerQuestion] = useState<string | null>(null)
+  const [rerunQuestion, setRerunQuestion] = useState<string | null>(null)
+  const rerunModels = Object.keys(pen.byModel).filter(model => pen.byModel[model as ModelKey]?.length) as ModelKey[]
   const answersRef = useRef<HTMLDivElement>(null)
   const viewAnswers = useCallback((question: string) => {
     setAnswerQuestion(question)
@@ -844,10 +887,30 @@ export function PenetrationResultsBody({
 
       {pen.aggregated.questionStats?.length ? (
         <QuestionRankingPanel
+          id={questionListId}
           stats={pen.aggregated.questionStats}
           subjectType={subjectType}
           onViewAnswers={viewAnswers}
           onExcludeSubject={actions?.exclusions.onExclude}
+          onRerun={actions?.canExecute ? setRerunQuestion : undefined}
+          rerunDisabled={loading || actions?.modelRerunActive || rerunModels.length === 0}
+          rerunningQuestions={actions?.rerunningQuestions}
+          recommendation={pen.aggregated.recommendation ? { report: pen.aggregated.recommendation, byModel: pen.byModel, showRawAnswers: Object.keys(pen.byModel).length > 0 } : undefined}
+        />
+      ) : null}
+
+      {rerunQuestion && actions?.canExecute && rerunModels.length > 0 ? (
+        <ModelRerunDialog
+          model={rerunModels[0]}
+          question={rerunQuestion}
+          models={rerunModels}
+          questionCount={1}
+          defaultSamples={actions.defaultSamples}
+          onClose={() => setRerunQuestion(null)}
+          onConfirm={input => {
+            actions.onQuestionRerun({ question: rerunQuestion, models: rerunModels, ...input })
+            setRerunQuestion(null)
+          }}
         />
       ) : null}
 
@@ -859,7 +922,7 @@ export function PenetrationResultsBody({
           result={pen}
           subjectType={subjectType}
           canRerun={actions.canExecute}
-          busy={loading}
+          busy={loading || Boolean(actions.rerunningQuestions.size)}
           rerunningModels={actions.rerunningModels}
           defaultSamples={actions.defaultSamples}
           onRerun={actions.onRerun}
@@ -869,7 +932,7 @@ export function PenetrationResultsBody({
       <div className="grid min-w-0 gap-4 xl:grid-cols-2">
         <div className="geo-data-panel flex min-h-[340px] min-w-0 flex-col overflow-hidden rounded-lg p-4">
           <div className="geo-section-kicker mb-3 shrink-0">
-            {subjectType === "person" ? "同行人物可见度" : "全品牌渗透率"} Top {topIndustryShare.length}
+            {subjectType === "person" ? "同行人物可见度" : "全品牌提及率"} Top {topIndustryShare.length}
           </div>
           <div className="min-h-0 flex-1">
             <IndustryShareChart
@@ -925,7 +988,7 @@ export function PenetrationResultsBody({
 
       {subjectType !== "person" && pen.aggregated.industryShare.some(item => item.perModel) ? (
         <div className="geo-data-panel min-w-0 rounded-lg p-4">
-          <div className="mb-1 geo-section-kicker">头部品牌分模型渗透率</div>
+          <div className="mb-1 geo-section-kicker">头部品牌分模型提及率</div>
           <p className="mb-3 text-[11px] leading-5 text-slate-500">
             同一品牌在不同模型上的提及率可能相差数倍，与外部检测工具对比时请按模型逐一对照。
           </p>
@@ -1160,8 +1223,8 @@ function RawAnswersPanel({
                 }`}
               >
                 <span className="inline-flex items-center gap-1.5">
-                  <ModelAvatar model={m} size="xs" />
-                  {MODEL_LABELS[m]} · {focus
+                  <ModelIdentity model={m} />
+                  · {focus
                     ? (byModel[m] || []).filter(item => item.question.trim() === focus).length
                     : byModel[m]?.length ?? 0} 条
                 </span>
@@ -1431,7 +1494,7 @@ function getModelAuditStats(items: PenetrationItem[]): {
   let rawQuestionOnly = 0
   let webVerified = 0
   for (const item of items) {
-    const mode = getSearchModeLabel(item.searchMode)
+    const mode = detectedSearchLabel(item) ?? getSearchModeLabel(item.searchMode)
     modeCounts.set(mode, (modeCounts.get(mode) ?? 0) + 1)
     if (
       item.promptPurity === "raw_question_only"
@@ -1465,7 +1528,7 @@ function AnswerAuditBadges({ item }: { item: PenetrationItem }) {
   const requestAuditTitle = requestAudit
     ? [
         `模型：${requestAudit.modelProvider} / ${requestAudit.model}`,
-        `搜索：${requestAudit.searchProvider}`,
+        ...(requestAudit.modelProvider === "baidu_qianfan" ? [] : [`搜索：${requestAudit.searchProvider}`]),
         `端点：${requestAudit.endpointHost}`,
         `消息角色：${requestAudit.messageRoles.join(", ") || "无"}`,
         `工具：${requestAudit.toolNames.join(", ") || "无"}`,
@@ -1474,7 +1537,7 @@ function AnswerAuditBadges({ item }: { item: PenetrationItem }) {
   return (
     <div className="flex flex-wrap gap-1.5">
       <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-100">
-        {getSearchModeLabel(item.searchMode)}
+        {detectedSearchLabel(item) ?? getSearchModeLabel(item.searchMode)}
       </span>
       <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-50 text-slate-600 border border-slate-200">
         {getPromptPurityLabel(item.promptPurity)}
@@ -1691,6 +1754,7 @@ function BrandAndKeywordPanels({
             compact
             items={voice}
             subjectType={subjectType}
+            rateLabel="提及率"
           />
         </section>
         <section

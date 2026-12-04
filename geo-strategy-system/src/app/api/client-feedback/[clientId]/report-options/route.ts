@@ -52,7 +52,7 @@ export async function GET(
     if (period.end > shanghaiDateOnly()) throw new Error("报告截止日期不能晚于今天")
 
     const [history, manualActions, publicationPolicy] = await Promise.all([
-      listClientFeedbackHistory(access.dataOwnerUserId, access.clientId),
+      listClientFeedbackHistory(access.dataOwnerUserId, access.clientId, { includeRerunReportScope: true }),
       listClientExecutionActions(access.dataOwnerUserId, access.clientId),
       getClientExecutionPublicationPolicy(access.dataOwnerUserId, access.clientId),
     ])

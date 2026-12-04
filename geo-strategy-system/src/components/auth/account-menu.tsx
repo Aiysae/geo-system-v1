@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react"
 import Link from "next/link"
-import { CircleHelp, Crown, House, LogOut, ShieldCheck, UserRound } from "lucide-react"
+import { Crown, LogOut } from "lucide-react"
+import { ModuleIcon } from "@/components/ui/module-icon"
 import type { MembershipSnapshot } from "@/types"
 
 type MeResponse = {
@@ -16,7 +17,7 @@ type MeResponse = {
   isAdmin?: boolean
 }
 
-export function AccountMenu() {
+export function AccountMenu({ showHelp = true }: { showHelp?: boolean }) {
   const [user, setUser] = useState<MeResponse["user"] | null>(null)
   const [membership, setMembership] = useState<MembershipSnapshot>({ tier: "free", active: false, paidCents: 0, qualifyingOrderCount: 0, clientAccountLimit: 0 })
   const [isAdmin, setIsAdmin] = useState(false)
@@ -62,7 +63,7 @@ export function AccountMenu() {
       </button>
 
       {open && (
-        <div className="absolute right-0 top-11 z-50 w-64 overflow-hidden rounded-xl bg-white shadow-xl ring-1 ring-slate-200">
+        <div data-water-surface="quiet-overlay" className="absolute right-0 top-11 z-50 w-64 overflow-hidden rounded-xl bg-white shadow-xl ring-1 ring-slate-200">
           <div className="border-b border-slate-100 px-4 py-3">
             <div className="truncate text-sm font-semibold text-slate-900">
               {user?.name || "当前账号"}
@@ -85,7 +86,7 @@ export function AccountMenu() {
             className="flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
             onClick={() => setOpen(false)}
           >
-            <UserRound className="h-4 w-4 text-[#1677FF]" />
+            <ModuleIcon module="overview" className="h-4 w-4 text-[#1677FF]" />
             我的主页
           </Link>
 
@@ -95,7 +96,7 @@ export function AccountMenu() {
               className="flex items-center gap-2 px-4 py-2.5 text-sm text-slate-700 transition hover:bg-slate-50"
               onClick={() => setOpen(false)}
             >
-              <ShieldCheck className="h-4 w-4 text-[#1677FF]" />
+              <ModuleIcon module="admin" className="h-4 w-4 text-[#1677FF]" />
               管理后台
             </Link>
           )}
@@ -105,18 +106,18 @@ export function AccountMenu() {
             className="flex items-center gap-2 px-4 py-2.5 text-sm text-slate-700 transition hover:bg-slate-50"
             onClick={() => setOpen(false)}
           >
-            <House className="h-4 w-4 text-[#1677FF]" />
+            <ModuleIcon module="brand" className="h-4 w-4 text-[#1677FF]" />
             品牌主页
           </Link>
 
-          <Link
+          {showHelp ? <Link
             href="/help"
             className="flex items-center gap-2 px-4 py-2.5 text-sm text-slate-700 transition hover:bg-slate-50"
             onClick={() => setOpen(false)}
           >
-            <CircleHelp className="h-4 w-4 text-[#1677FF]" />
+            <ModuleIcon module="help" className="h-4 w-4 text-[#1677FF]" />
             帮助与说明
-          </Link>
+          </Link> : null}
 
           <button
             type="button"

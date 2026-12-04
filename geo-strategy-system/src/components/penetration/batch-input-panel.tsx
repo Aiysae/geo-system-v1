@@ -21,9 +21,10 @@ import {
   Check,
   LockKeyhole,
 } from "lucide-react"
-import { MODEL_LABELS } from "@/lib/model-labels"
-import ModelAvatar from "@/components/model-avatar"
+import { SkippedModels } from "@/components/penetration/skipped-models"
+import { ModelIdentity } from "@/components/model-identity"
 import { CreditCostBadge } from "@/components/credits/credit-cost-badge"
+import { BrandContentCost } from "@/components/credits/brand-content-cost"
 import PreRunCheck, { type PreRunModelStatus } from "./pre-run-check"
 import { useResumableBackgroundJob } from "@/hooks/use-resumable-background-job"
 import { createBackgroundRequestId } from "@/lib/background-job-client"
@@ -968,9 +969,9 @@ export default function BatchInputPanel({
         </div>
       )}
 
-      <div>
-        <Label className="text-xs text-slate-600 mb-2 block">检测模型 *</Label>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
+      <div className="@container">
+        <Label className="mb-2 block text-base font-semibold text-slate-800">检测模型 *</Label>
+        <div className="grid grid-cols-2 gap-2 @min-[30rem]:grid-cols-3 @min-[42rem]:grid-cols-4">
           {ALL_MODELS.map(m => {
             const readiness = modelReadiness[m]
             const checking = readinessStatus === "loading"
@@ -987,7 +988,7 @@ export default function BatchInputPanel({
               <label
                 key={m}
                 title={unavailable ? readiness?.reason || statusLabel : undefined}
-                className={`flex items-center gap-2 px-3 py-2 rounded-lg border cursor-pointer transition text-sm ${
+                className={`grid min-h-11 min-w-0 grid-cols-[14px_minmax(0,1fr)] items-center gap-x-1.5 gap-y-1 rounded-lg border px-2 py-2.5 text-xs cursor-pointer transition ${
                   unavailable
                     ? "cursor-not-allowed border-slate-200 bg-slate-50 text-slate-400 opacity-75"
                     : checked
@@ -1000,11 +1001,10 @@ export default function BatchInputPanel({
                   checked={checked}
                   disabled={unavailable || questionReadOnly}
                   onChange={() => toggleModel(m)}
-                  className="accent-[#003EB3]"
+                  className="h-3.5 w-3.5 accent-[#003EB3]"
                 />
-                <ModelAvatar model={m} size="xs" />
-                <span className="font-medium">{MODEL_LABELS[m]}</span>
-                {unavailable && <span className="ml-auto text-[10px]">{statusLabel}</span>}
+                <ModelIdentity model={m} size="sm" className="text-sm font-semibold" />
+                <span className="col-start-2 text-xs leading-4">{statusLabel || "可用"}</span>
               </label>
             )
           })}
@@ -1078,7 +1078,8 @@ export default function BatchInputPanel({
         <div className="flex items-start gap-2 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2.5">
           <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
           <span>
-            以下模型暂不可用，已自动跳过且不扣积分：<b>{skipped.join("、")}</b>
+            <span className="font-semibold">已跳过暂不可用的模型，本次不计费</span>
+            <SkippedModels notices={skipped} />
           </span>
         </div>
       )}
@@ -1100,7 +1101,7 @@ export default function BatchInputPanel({
                 <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
               )}
               <span>
-                <b>{MODEL_LABELS[m]} {loading ? "正在补全：" : "未完成："}</b>
+                <b><ModelIdentity model={m} /> {loading ? "正在补全：" : "未完成："}</b>
                 {msg}
               </span>
             </div>
@@ -1113,8 +1114,7 @@ export default function BatchInputPanel({
           {(Object.entries(modelProgress) as Array<[ModelKey, PenetrationModelProgress]>).map(([model, progress]) => (
             <div key={model} className="rounded-lg border border-blue-100 bg-blue-50/60 px-2.5 py-2">
               <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-700">
-                <ModelAvatar model={model} size="xs" />
-                <span className="truncate">{MODEL_LABELS[model]}</span>
+                <ModelIdentity model={model} textClassName="truncate" />
               </div>
               <div className="mt-1 text-[10px] text-slate-500">
                 有效 {progress.succeeded}/{progress.total}
@@ -1148,10 +1148,10 @@ export default function BatchInputPanel({
 
       <div className="flex flex-col gap-3 border-t border-slate-200/70 pt-4 lg:flex-row lg:items-center lg:justify-between">
         {canExecute ? (
-          <CreditCostBadge
+          <BrandContentCost
+            clientId={client.id}
             featureKey="penetrationSlot"
             units={Math.max(1, questionCount * eligibleSelectedModels.length * samplesPerQuestion)}
-            className="w-fit"
           />
         ) : <span />}
 

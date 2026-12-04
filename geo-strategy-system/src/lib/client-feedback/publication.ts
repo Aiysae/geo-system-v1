@@ -57,7 +57,7 @@ function defaultPolicy(
     version: 1,
     ownerUserId,
     clientId,
-    defaultPenetration: "full",
+    defaultPenetration: "internal",
     overrides: {},
     updatedAt: now,
     updatedByUserId: ownerUserId,
@@ -86,7 +86,7 @@ function normalizePolicy(
     clientId,
     defaultPenetration: normalizeActionPublication(
       value?.defaultPenetration,
-      "full",
+      "internal",
     ),
     overrides,
     updatedAt: String(value?.updatedAt || fallback.updatedAt),
@@ -119,7 +119,7 @@ export async function setDefaultPenetrationPublication(input: {
   const now = new Date().toISOString()
   const next = normalizePolicy(input.ownerUserId, input.clientId, {
     ...current,
-    defaultPenetration: normalizeActionPublication(input.publication, "full"),
+    defaultPenetration: normalizeActionPublication(input.publication, "internal"),
     updatedAt: now,
     updatedByUserId: cleanId(input.operatorUserId, "操作人"),
   })
@@ -209,18 +209,10 @@ export function applyActionPublication(
 
 export function publicationForClientViewer(
   action: ClientExecutionAction,
-  viewerUserId: string,
+  _viewerUserId: string,
   policy?: ClientExecutionPublicationPolicy,
 ): ClientExecutionActionPublication {
-  const explicitOverride = policy?.overrides[action.id]?.publication
-  if (explicitOverride) return explicitOverride
-  if (
-    action.source === "system"
-    && action.category === "penetration_check"
-    && action.createdByUserId === viewerUserId
-  ) {
-    return "full"
-  }
+  if (policy) return resolveActionPublication(action, policy)
   return normalizeActionPublication(
     action.publication,
     action.visibility === "client" ? "summary" : "internal",
@@ -243,13 +235,6 @@ export function penetrationHistoryPublication(
     penetrationHistoryActionId(input.historyId)
   ]?.publication
   if (explicitOverride) return explicitOverride
-  if (
-    input.viewerUserId
-    && input.actorUserId
-    && input.actorUserId === input.viewerUserId
-  ) {
-    return "full"
-  }
   return policy.defaultPenetration
 }
 

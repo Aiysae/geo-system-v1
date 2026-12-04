@@ -9,7 +9,7 @@ delete process.env.DATABASE_URL
 process.env.KV_BACKEND = "file"
 process.env.LOCAL_KV_FILE = join(tempDir, "kv.json")
 process.env.AI_CONFIG_ENCRYPTION_KEY = "test-ai-adapter-encryption-key"
-// Kimi detection and the DeepSeek fallback search share one test account.
+// The legacy borrowed-search mode remains available to DeepSeek itself.
 process.env.KIMI_PENETRATION_DEFAULT_RPM = "20"
 // These cases cover DeepSeek borrowing Kimi or Baidu search, the fallback to
 // its own engine; test-penetration-app-search covers the default.
@@ -84,7 +84,7 @@ await createCredential({
   priority: 3,
   web: true,
 })
-const qwenWebSecondSecret = "sk-adapter-web-account-second"
+const qwenWebSecondSecret = "sk-"+ "2".repeat(32)
 await createCredential({
   label: "4号联网账号",
   key: qwenWebSecondSecret,
@@ -229,15 +229,13 @@ const strictArgs = {
   requireWebEvidence: true,
   officialWebOnly: true,
 }
-assert.deepEqual(
-  await getPenetrationModelReadiness("doubao"),
-  {
-    model: "doubao",
-    ready: false,
-    reason: "后台没有已启用的豆包账号",
-  },
+const missingDoubao = await getPenetrationModelReadiness("doubao")
+assert.equal(
+  missingDoubao.ready,
+  false,
   "static provider configuration must not report ready when strict routing has no verified account",
 )
+assert.match(missingDoubao.reason || "", /豆包生成账号/)
 assert.equal(
   await hasAdapterCredentialPoolCandidate("hunyuan", "penetration", strictArgs),
   true,
@@ -256,12 +254,12 @@ assert.deepEqual(
 assert.equal(
   await hasAdapterCredentialPoolCandidate("qwen", "penetration", strictArgs),
   true,
-  "strict penetration must only see a credential with verified web evidence",
+  "strict question generation uses chat credentials plus a separate search pool",
 )
 assert.deepEqual(
   await getAdapterCredentialPoolCapacity("qwen", "penetration", strictArgs),
   {
-    vendor: "qwen",
+    vendor: "deepseek",
     candidateCount: 2,
     maxConcurrency: 2,
     quotaGroupCount: 2,
@@ -285,6 +283,14 @@ try {
     const body = JSON.parse(String(init?.body || "{}")) as {
       model?: string
       messages?: Array<Record<string, unknown>>
+      tools?: Array<unknown>
+    }
+
+    if (url === "https://api.deepseek.com/v1/tools/search") {
+      assert.ok([deepSeekSecret, incompatibleDeepSeekSecret].includes(key))
+      return new Response(JSON.stringify({
+        results: [{ title: "DeepSeek 日期信源", snippet: "公开网页摘要。", url: "https://example.com/news/deepseek-current-date" }],
+      }), { status: 200, headers: { "Content-Type": "application/json", "x-ds-trace-id": "deepseek-search-1" } })
     }
 
     if (url === "https://api.moonshot.cn/v1/tools/search") {
@@ -414,28 +420,23 @@ try {
       })
     }
 
-    if (url.includes("dashscope.aliyuncs.com/api/v1/services/aigc")) {
+    if (url.includes("dashscope.aliyuncs.com") && body.tools) {
       if (!qwenStrictFirstKey) qwenStrictFirstKey = key
-      const hasAuditableSources = key !== qwenStrictFirstKey
+      const firstAccount = key === qwenStrictFirstKey
+      const searched = body.messages?.some(message => message.role === "tool")
       return new Response(JSON.stringify({
-        request_id: `dashscope-${hasAuditableSources ? "recovered" : "empty"}`,
-        output: {
-          choices: [{
-            finish_reason: "stop",
-            message: {
-              role: "assistant",
-              content: hasAuditableSources ? "千问切换账号后的联网回答" : "无来源自答",
-            },
-          }],
-          search_info: {
-            search_results: hasAuditableSources ? [{
-              title: "千问联网公开文章",
-              snippet: "用于验证无信源时自动切换另一独立账号。",
-              url: "https://example.com/news/qwen-credential-failover",
-            }] : [],
+        id: `dashscope-${firstAccount ? "empty" : searched ? "answer" : "tool"}`,
+        choices: [{
+          finish_reason: firstAccount || searched ? "stop" : "tool_calls",
+          message: {
+            role: "assistant",
+            content: firstAccount ? "" : searched ? "千问切换账号后的联网回答" : "",
+            ...(!firstAccount && !searched ? { tool_calls: [{
+              id: "qwen-search-1", type: "function",
+              function: { name: "search_web", arguments: JSON.stringify({ query: "今天有哪些公开人工智能新闻？" }) },
+            }] } : {}),
           },
-        },
-        usage: { plugins: { search: { count: 1 } } },
+        }],
       }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -489,12 +490,11 @@ try {
     onSearchSources: event => qwenStrictEvents.push(event),
   })
   assert.equal(qwenStrictResult, "千问切换账号后的联网回答")
-  assert.equal(usedKeys.length, 2)
-  assert.equal(new Set(usedKeys).size, 2)
-  assert.equal(
-    usedKeys.every(key => [qwenWebSecret, qwenWebSecondSecret].includes(key)),
-    true,
-  )
+  const qwenGenerationKeys = usedKeys.filter(key => ![deepSeekSecret, incompatibleDeepSeekSecret].includes(key))
+  assert.equal(qwenGenerationKeys.length, 3, "one empty generation answer fails over, then generation completes a tool loop")
+  assert.equal(new Set(qwenGenerationKeys).size, 2)
+  assert.ok(qwenGenerationKeys.every(key => [secondSecret, qwenWebSecret, qwenWebSecondSecret].includes(key)))
+  assert.equal(usedKeys.length, 4, "only the separate DeepSeek account executes search")
   assert.equal(qwenStrictEvents.flatMap(event => event.sources).length, 1)
 
   usedKeys.length = 0
@@ -505,8 +505,8 @@ try {
   assert.deepEqual(
     await getAdapterCredentialPoolCapacity("kimi", "penetration", strictArgs),
     {
-      // Kimi searches with its own account; no Baidu account is involved.
-      vendor: "kimi",
+      // Kimi generation limits capacity; the shared search vendor owns the lane.
+      vendor: "deepseek",
       candidateCount: 1,
       maxConcurrency: 1,
       quotaGroupCount: 1,
@@ -526,7 +526,10 @@ try {
     onSearchSources: event => searchEvents.push(event),
   })
   assert.equal(kimiResult, "Kimi 双账号池联网回答")
-  assert.deepEqual(usedKeys, [kimiSecret, kimiSecret, kimiSecret])
+  assert.equal(usedKeys[0], kimiSecret)
+  assert.ok([deepSeekSecret, incompatibleDeepSeekSecret].includes(usedKeys[1] || ""))
+  assert.equal(usedKeys[2], kimiSecret)
+  assert.equal(usedKeys.length, 3)
   assert.equal(searchEvents.flatMap(event => event.sources).length, 1)
   assert.equal(
     new Set(searchEvents.map(event => event.providerRequestId).filter(Boolean)).size,

@@ -68,6 +68,8 @@ export interface ContentProductionChildBatch {
 }
 
 export interface ContentProductionRun {
+  audiencePersonaId?: string
+  audiencePersonaContext?: string
   id: string
   ownerUserId: string
   clientId: string

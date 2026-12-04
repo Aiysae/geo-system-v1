@@ -159,3 +159,21 @@ export function emitPenetrationRequestAudit(
   }
   return audit
 }
+
+/** An initiated, failed or quoted search is not a city-qualified observation. */
+export function completedNativeSearch(item: unknown): boolean {
+  if (!item || typeof item !== "object") return false
+  const call=item as {type?:unknown;status?:unknown}
+  return call.type==="web_search_call" && call.status==="completed"
+}
+
+/** Called only after an observed successful native search; never infer location from query/answer text. */
+export function attachSearchLocationReceipt(audit: PenetrationRequestAudit | null, outbound: unknown[], requestId: string | undefined, executed: boolean) {
+  if (!audit?.verified || audit.searchMode !== "native_web" || !requestId?.trim() || !executed) return
+  const web = outbound.find((tool): tool is { type:"web_search"; user_location?: { city?:unknown; region?:unknown } } =>
+    !!tool && typeof tool==="object" && "type" in tool && tool.type==="web_search")
+  const city=web?.user_location?.city, region=web?.user_location?.region
+  if (!(typeof city==="string" && city.trim()) && !(typeof region==="string" && region.trim())) return
+  audit.searchLocationReceipt={ via:"native_web_search_tool",providerRequestId:requestId.trim(),
+    ...(typeof city==="string"&&city.trim()?{city:city.trim()}:{}), ...(typeof region==="string"&&region.trim()?{region:region.trim()}:{}) }
+}

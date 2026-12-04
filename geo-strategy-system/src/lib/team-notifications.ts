@@ -1,24 +1,6 @@
 import "server-only"
 
-import { sendSystemEmail } from "@/lib/auth-email"
-
-function appBaseUrl(): string {
-  return String(
-    process.env.APP_BASE_URL
-      || process.env.PUBLIC_APP_URL
-      || process.env.NEXT_PUBLIC_APP_URL
-      || "https://shitugeo.top",
-  ).trim().replace(/\/+$/, "")
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;")
-}
+import { systemEmailBaseUrl as appBaseUrl, escapeEmailHtml as escapeHtml, sendSystemEmail } from "@/lib/auth-email"
 
 export function teamInviteUrl(token: string): string {
   return `${appBaseUrl()}/team-invite/${encodeURIComponent(token)}`

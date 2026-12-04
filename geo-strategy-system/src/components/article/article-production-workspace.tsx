@@ -1,5 +1,7 @@
 "use client"
 
+import { shanghaiDateOnly as today } from "@/lib/penetration/automation-time"
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   AlertCircle,
@@ -13,6 +15,7 @@ import {
   RefreshCw,
   Square,
 } from "lucide-react"
+import { PlatformIdentity } from "@/components/platform-identity"
 import { Button } from "@/components/ui/button"
 import ArticleDistributionButton, { type ArticleDistributionRequest } from "@/components/article/article-distribution-button"
 import { apiFetch, readApiJson } from "@/lib/api-fetch"
@@ -32,15 +35,6 @@ type Payload = {
 }
 
 const TERMINAL = new Set(["succeeded", "partial", "failed", "cancelled"])
-
-function today(): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date())
-}
 
 function statusLabel(run: ContentProductionRun): string {
   if (run.status === "succeeded") return "全部完成"
@@ -75,10 +69,12 @@ function uniquePlatforms(tasks: PublishingTask[]): Array<{ key: string; name: st
 
 export default function ArticleProductionWorkspace({
   clientId,
+  audiencePersonaId,
   modelProvider,
   model,
 }: {
   clientId: string
+  audiencePersonaId?: string
   modelProvider: ArticleModelProviderKey
   model: string
 }) {
@@ -210,6 +206,7 @@ export default function ArticleProductionWorkspace({
           teamId: currentWorkspaceTeamId() || undefined,
           dateFrom,
           dateTo,
+          audiencePersonaId,
           platformKeys: [...effectiveSelectedPlatforms],
           modelProvider,
           model,
@@ -286,10 +283,10 @@ export default function ArticleProductionWorkspace({
       <header className="border-b border-[#DCEAF6] bg-gradient-to-r from-[#EAF4FF] via-white to-[#E8FBFF] px-4 py-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h3 className="flex items-center gap-2 text-sm font-bold text-[#003EB3]"><Layers3 className="h-4 w-4" />按发布计划生产</h3>
-            <p className="mt-1 text-[11px] leading-5 text-[#6B8299]">一份母稿可对应多个平台交付任务，生成完成后可按平台打包下载，或选择文章加入独立分发台。</p>
+            <h3 className="flex items-center gap-2 text-xl font-semibold text-slate-900"><Layers3 className="h-4 w-4" />按发布计划生产</h3>
+            <p className="mt-1 text-sm leading-5 text-slate-600">一份母稿可对应多个平台交付任务，生成完成后可按平台打包下载，或选择文章加入独立分发台。</p>
           </div>
-          <span className="rounded-md bg-emerald-50 px-2.5 py-1 text-[10px] font-semibold text-emerald-700">第 {plan.version} 版规划 · 已启用</span>
+          <span className="rounded-md bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">第 {plan.version} 版规划 · 已启用</span>
         </div>
       </header>
 
@@ -297,28 +294,28 @@ export default function ArticleProductionWorkspace({
         {error ? <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-700"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />{error}</div> : null}
         {notice ? <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs text-emerald-700"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />{notice}</div> : null}
 
-        <div className="grid gap-3 border-b border-[#E7EFF6] pb-4 lg:grid-cols-[auto_auto_1fr_auto] lg:items-end">
-          <label className="text-[11px] font-semibold text-[#526A83]">开始日期<input type="date" value={dateFrom} min={plan.input.startDate} max={plan.input.endDate} onChange={event => setDateFrom(event.target.value)} className="mt-1.5 block h-10 rounded-lg border border-[#C8D9E8] bg-white px-3 text-xs outline-none focus:border-[#1677FF]" /></label>
-          <label className="text-[11px] font-semibold text-[#526A83]">结束日期<input type="date" value={dateTo} min={dateFrom} max={plan.input.endDate} onChange={event => setDateTo(event.target.value)} className="mt-1.5 block h-10 rounded-lg border border-[#C8D9E8] bg-white px-3 text-xs outline-none focus:border-[#1677FF]" /></label>
+        <div className="grid min-w-0 grid-cols-1 items-end gap-3 border-b border-[#E7EFF6] pb-4 sm:grid-cols-2 xl:grid-cols-[auto_auto_minmax(0,1fr)_auto]">
+          <label className="text-sm font-medium text-slate-700">开始日期<input type="date" value={dateFrom} min={plan.input.startDate} max={plan.input.endDate} onChange={event => setDateFrom(event.target.value)} className="mt-1.5 block h-10 rounded-lg border border-[#C8D9E8] bg-white px-3 text-xs outline-none focus:border-[#1677FF]" /></label>
+          <label className="text-sm font-medium text-slate-700">结束日期<input type="date" value={dateTo} min={dateFrom} max={plan.input.endDate} onChange={event => setDateTo(event.target.value)} className="mt-1.5 block h-10 rounded-lg border border-[#C8D9E8] bg-white px-3 text-xs outline-none focus:border-[#1677FF]" /></label>
           <div>
-            <div className="mb-1.5 text-[11px] font-semibold text-[#526A83]">发布平台（不勾选代表全部）</div>
+            <div className="mb-1.5 text-sm font-medium text-slate-700">稿件适配平台（默认全部）</div>
             <div className="flex min-h-10 flex-wrap items-center gap-1.5">
               {platforms.map(platform => {
                 const active = selectedPlatforms.has(platform.key)
-                return <button key={platform.key} type="button" onClick={() => setSelectedPlatforms(current => { const next = new Set(current); if (next.has(platform.key)) next.delete(platform.key); else next.add(platform.key); return next })} className={`h-8 rounded-md border px-2.5 text-[10px] font-semibold transition ${active ? "border-[#1677FF] bg-[#EAF4FF] text-[#0958D9]" : "border-[#D7E5F2] bg-white text-[#526A83]"}`}>{platform.name} · {platform.count}</button>
+                return <button key={platform.key} type="button" aria-pressed={active} onClick={() => setSelectedPlatforms(current => { const next = new Set(current); if (next.has(platform.key)) next.delete(platform.key); else next.add(platform.key); return next })} className={`inline-flex min-h-11 items-center gap-2 rounded-lg border px-2.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-blue-600 ${active ? "border-[#1677FF] bg-[#EAF4FF] text-[#0958D9]" : "border-[#D7E5F2] bg-white text-[#526A83]"}`}><PlatformIdentity platform={platform.key} label={platform.name} size="xs" /> <span>{platform.count} 项</span></button>
               })}
               {platforms.length === 0 ? <span className="text-xs text-[#8AA0B5]">所选日期暂无任务</span> : null}
             </div>
           </div>
-          <Button type="button" onClick={() => void startProduction()} disabled={submitting || filteredTasks.length === 0} className="h-10 gap-2 bg-gradient-to-r from-[#1677FF] to-[#00AEEA] px-4 text-xs font-bold text-white">
+          <Button type="button" onClick={() => void startProduction()} disabled={submitting || filteredTasks.length === 0} className="min-h-11 gap-2 bg-[#0958d9] px-4 text-sm font-semibold text-white hover:bg-blue-800">
             {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileStack className="h-4 w-4" />}
             生成所选内容
           </Button>
         </div>
 
-        <div className="grid gap-px overflow-hidden rounded-lg border border-[#DCE8F4] bg-[#DCE8F4] sm:grid-cols-3">
+        <div className="grid gap-px overflow-hidden rounded-lg border border-[#DCE8F4] bg-[#DCE8F4] grid-cols-3">
           <Metric icon={<CalendarDays />} label="发布任务" value={`${filteredTasks.length} 项`} />
-          <Metric icon={<FileStack />} label="原创母稿" value={`${assetCount} 篇/条`} />
+          <Metric icon={<FileStack />} label="原创母稿" value={`${assetCount} 份`} />
           <Metric icon={<FolderArchive />} label="跨平台复用" value={`${reusedCount} 次`} />
         </div>
 
@@ -349,12 +346,12 @@ export default function ArticleProductionWorkspace({
                       {String(index + 1).padStart(2, "0")}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <p className="text-xs font-semibold leading-5 text-[#102A43]">{item.title || item.question}</p>
-                      <div className="mt-1.5 flex flex-wrap gap-1.5">{item.deliveries.map(delivery => <span key={delivery.publishingTaskId} className="rounded bg-[#EEF5FC] px-1.5 py-0.5 text-[9px] font-semibold text-[#526A83]">{delivery.platformName}</span>)}<span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-700">{item.reuseMode === "master_reuse" ? "跨平台母稿" : "平台专稿"}</span></div>
-                      {item.error ? <p className="mt-1.5 text-[10px] text-rose-600">{item.error}</p> : null}
+                      <p className="text-sm font-semibold leading-6 text-slate-900">{item.title || item.question}</p>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">{item.deliveries.map(delivery => <PlatformIdentity key={delivery.publishingTaskId} platform={delivery.platformKey} label={delivery.platformName} size="xs" className="rounded bg-slate-50 px-1.5 py-1 text-xs text-slate-700" />)}<span className="inline-flex items-center rounded bg-emerald-50 px-1.5 py-0.5 text-xs font-semibold text-emerald-700">{item.reuseMode === "master_reuse" ? "跨平台母稿" : "平台专稿"}</span></div>
+                      {item.error ? <p className="mt-1.5 text-sm text-rose-700">{item.error}</p> : null}
                     </div>
                     <div className="flex shrink-0 flex-col items-end gap-2">
-                      <span className="text-[10px] font-semibold text-[#6B8299]">{item.status === "ready" ? "质检通过" : item.status === "review_required" ? "待复核" : item.status === "failed" ? "失败" : item.status === "cancelled" ? "已停止" : item.status === "running" ? "生成中" : "排队中"}</span>
+                      <span className="text-xs font-semibold text-slate-700">{item.status === "ready" ? "质检通过" : item.status === "review_required" ? "待复核" : item.status === "failed" ? "失败" : item.status === "cancelled" ? "已停止" : item.status === "running" ? "生成中" : "排队中"}</span>
                       {canImportProductionItem(item) ? <ArticleDistributionButton request={productionDistributionRequests(selectedRun, clientId, [item])} compact className="h-8 w-8" /> : null}
                     </div>
                   </div>
@@ -369,7 +366,7 @@ export default function ArticleProductionWorkspace({
 }
 
 function Metric({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
-  return <div className="bg-white px-4 py-3"><span className="flex h-7 w-7 items-center justify-center rounded-md bg-[#EAF4FF] text-[#1677FF] [&>svg]:h-3.5 [&>svg]:w-3.5">{icon}</span><p className="mt-2 text-[10px] text-[#7E91A7]">{label}</p><p className="mt-0.5 text-lg font-bold text-[#102A43]">{value}</p></div>
+  return <div className="bg-white px-2.5 py-3 sm:px-4"><p className="flex items-center gap-1 text-xs text-slate-600 sm:text-sm"><span aria-hidden="true" className="hidden text-blue-700 sm:inline-flex [&>svg]:size-4">{icon}</span>{label}</p><p className="mt-1 text-xl font-semibold tabular-nums text-slate-900 sm:text-2xl">{value}</p></div>
 }
 
 function currentWorkspaceTeamId(): string {

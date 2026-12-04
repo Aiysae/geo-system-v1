@@ -37,6 +37,11 @@ const diagnosis = planAgentRequest({
 assert.equal(diagnosis.primaryWorkflow.key, "website_diagnosis")
 assert.deepEqual(diagnosis.primaryWorkflow.actions, ["diagnosis.run"])
 
+const personas = planAgentRequest({ request: "根据玄易的企业资料生成目标用户画像", clients })
+assert.equal(personas.primaryWorkflow.key, "audience_personas")
+assert.deepEqual(personas.inferredParameters.sections, ["knowledgeBase"])
+assert.equal(personas.inferredParameters.workspaceUrl, "/workspace?clientId=client-xuanyi&teamId=team-a&view=audience-personas")
+
 const publishing = planAgentRequest({
   request: "按这个客户今天的发文配额生成文章，搜狐和知乎分别打包",
   clients,

@@ -2,9 +2,11 @@
 
 import { useMemo, useState, useTransition } from "react"
 import { useRouter } from "next/navigation"
+import ModelAvatar from "@/components/model-avatar"
+import { ModelIdentity, ProviderIdentity } from "@/components/model-identity"
+import { ModuleIcon } from "@/components/ui/module-icon"
 import {
   CheckCircle2,
-  Database,
   Globe2,
   KeyRound,
   Loader2,
@@ -107,12 +109,14 @@ function strictWebCapacityByModel(items: AiCredentialPublic[]) {
 
 function CredentialForm({
   credential,
+  initialVendor,
   onComplete,
 }: {
   credential?: AiCredentialPublic
+  initialVendor?: AiCredentialVendor
   onComplete: (result: CredentialActionResult) => void
 }) {
-  const [vendor, setVendor] = useState<AiCredentialVendor>(credential?.vendor || "qwen")
+  const [vendor, setVendor] = useState<AiCredentialVendor>(credential?.vendor || initialVendor || "qwen")
   const [pending, startTransition] = useTransition()
   const preset = AI_CREDENTIAL_PRESET_BY_VENDOR.get(vendor)!
 
@@ -126,19 +130,20 @@ function CredentialForm({
   return (
     <form action={submit} className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
       {credential ? <input type="hidden" name="id" value={credential.id} /> : null}
+      <input type="hidden" name="vendor" value={vendor} />
       <label className="text-xs font-semibold text-slate-600">
         模型供应商
         <select
-          name="vendor"
           value={vendor}
           onChange={event => setVendor(event.target.value as AiCredentialVendor)}
-          disabled={Boolean(credential)}
+          disabled={Boolean(credential || initialVendor)}
           className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none focus:border-[#1677FF]"
         >
           {AI_CREDENTIAL_VENDOR_PRESETS.map(item => (
             <option key={item.vendor} value={item.vendor}>{item.label}</option>
           ))}
         </select>
+        <ProviderIdentity provider={vendor} label={preset.label} className="mt-2 text-[11px] text-slate-600" />
       </label>
       <label className="text-xs font-semibold text-slate-600">
         账号名称
@@ -277,13 +282,15 @@ function CredentialForm({
 export function AiCredentialPoolManager({
   credentials,
   routeHealth,
+  vendor,
 }: {
   credentials: AiCredentialPublic[]
   routeHealth: AiCredentialRouteHealth[]
+  vendor: AiCredentialVendor
 }) {
   const router = useRouter()
   const [editingId, setEditingId] = useState<string | null>(null)
-  const [showCreate, setShowCreate] = useState(credentials.length === 0)
+  const [showCreate, setShowCreate] = useState(false)
   const [workingId, setWorkingId] = useState<string | null>(null)
   const [webModelSelections, setWebModelSelections] = useState<Record<string, string>>(
     {},
@@ -331,14 +338,14 @@ export function AiCredentialPoolManager({
   }
 
   return (
-    <section className="mt-6 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+    <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
         <div className="flex items-center gap-3">
-          <span className="grid h-9 w-9 place-items-center rounded-lg bg-gradient-to-br from-[#1677FF] to-[#00B8D9] text-white">
-            <Database className="h-4.5 w-4.5" />
+          <span className="grid h-9 w-9 place-items-center">
+            <ModuleIcon module="accounts" className="h-8 w-8" />
           </span>
           <div>
-            <h2 className="text-sm font-bold text-slate-900">多账号调度池</h2>
+            <h2 className="text-sm font-bold text-slate-900">多账号调度池 · {credentials.length} 个账号</h2>
             <p className="mt-0.5 text-xs text-slate-500">新增账号先检测再启用。欠费充值后，点击对应账号的“充值后恢复”，验证通过后自动恢复启用。</p>
           </div>
         </div>
@@ -366,7 +373,7 @@ export function AiCredentialPoolManager({
 
       {showCreate ? (
         <div className="border-b border-slate-100 bg-[#F7FBFF] px-5 py-4">
-          <CredentialForm onComplete={complete} />
+          <CredentialForm initialVendor={vendor} onComplete={complete} />
         </div>
       ) : null}
 
@@ -380,7 +387,7 @@ export function AiCredentialPoolManager({
             <div key={vendor} className="px-5 py-4">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-xs font-bold text-slate-700">{preset?.label || vendor}</h3>
+                  <h3 className="text-xs font-bold text-slate-700"><ProviderIdentity provider={vendor} label={preset?.label || vendor} /></h3>
                   {strictCapacity.length > 0 ? (
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
                       {strictCapacity.map(item => (
@@ -388,7 +395,8 @@ export function AiCredentialPoolManager({
                           key={item.model}
                           className="rounded-md border border-cyan-100 bg-cyan-50 px-2 py-1 text-[10px] font-medium text-cyan-800"
                         >
-                          {item.model} · {item.accounts} 个账号 · 配置 {item.lanes} 路
+                          <ModelIdentity model={item.model} provider={vendor} />
+                          <span className="ml-1">· {item.accounts} 个账号 · 配置 {item.lanes} 路</span>
                         </span>
                       ))}
                     </div>
@@ -414,7 +422,11 @@ export function AiCredentialPoolManager({
                         </div>
                         <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-500">
                           <span className="font-mono">{credential.apiKeyPreview || "未配置 Key"}</span>
-                          <span>{credential.allowedModels.join("、") || "未指定模型"}</span>
+                          <span className="inline-flex flex-wrap gap-2">
+                            {credential.allowedModels.length ? credential.allowedModels.map(model => (
+                              <ModelIdentity key={model} model={model} provider={vendor} />
+                            )) : "未指定模型"}
+                          </span>
                           <span>并发 {credential.maxConcurrency}</span>
                           {credential.lastLatencyMs ? <span>{credential.lastLatencyMs}ms</span> : null}
                         </div>
@@ -426,7 +438,7 @@ export function AiCredentialPoolManager({
                           ))}
                           {credential.verifiedWebModels.map(model => (
                             <span key={`web-${model}`} className="rounded bg-cyan-50 px-1.5 py-0.5 text-[10px] text-cyan-700">
-                              严格联网：{model}
+                              严格联网：<ModelIdentity model={model} provider={vendor} />
                             </span>
                           ))}
                         </div>
@@ -461,6 +473,7 @@ export function AiCredentialPoolManager({
                         {credential.declaredCapabilities.includes("native_web")
                         && credential.declaredCapabilities.includes("auditable_sources") ? (
                           <div className="flex items-center gap-1">
+                            <ModelAvatar model={webModelSelections[credential.id] || credential.allowedModels[0] || "待选择模型"} provider={vendor} size="xs" decorative />
                             <select
                               title="选择要验证的具体模型"
                               value={webModelSelections[credential.id] || credential.allowedModels[0] || ""}
@@ -540,7 +553,7 @@ export function AiCredentialPoolManager({
                               className={`rounded-md border px-2.5 py-2 text-[10px] ${ROUTE_STYLES[route.state]}`}
                             >
                               <div className="flex flex-wrap items-center justify-between gap-1.5">
-                                <strong>{route.model} · {route.module} · {route.capabilityProfile}</strong>
+                                <strong><ModelIdentity model={route.model} provider={vendor} /> · {route.module} · {route.capabilityProfile}</strong>
                                 <span>{ROUTE_LABELS[route.state]}</span>
                               </div>
                               {route.lastErrorMessage ? (

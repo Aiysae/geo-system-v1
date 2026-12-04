@@ -112,7 +112,7 @@ export function createShituGeoMcpServer(input: {
   forwardedIp?: string
 }): McpServer {
   const api = new ShituAgentApiClient(input)
-  const server = new McpServer({ name: "shitu-geo", version: "1.10.0" }, {
+  const server = new McpServer({ name: "shitu-geo", version: "1.11.0" }, {
     instructions: [
       "用户需求模糊、口语化或包含多个步骤时，首先调用 shitu_plan_request。",
       "任何客户业务必须先解析客户；匹配到多个客户时只追问一个关键问题，不得猜测 clientId。",
@@ -443,5 +443,23 @@ export function createShituGeoMcpServer(input: {
     },
   )
 
+  server.registerTool("shitu_get_video_asset", {
+    title: "下载视频配图", description: "返回视频配图的受保护资源链接。",
+    inputSchema: { itemId: z.string().min(1), assetId: z.string().min(1) }, annotations: readOnlyAnnotations(),
+  }, async ({ itemId, assetId }) => resourceLink({ uri: `shitu://videos/${encodeURIComponent(itemId)}/assets/${encodeURIComponent(assetId)}`, name: assetId, description: "视频配图", mimeType: "application/octet-stream" }))
+  server.registerResource("shitu-video-asset", new ResourceTemplate("shitu://videos/{itemId}/assets/{assetId}", { list: undefined }),
+    { title: "视频配图" }, async (uri, variables) => {
+      const file = await api.requestBinary(`/videos/${encodeURIComponent(variable(variables.itemId))}/assets/${encodeURIComponent(variable(variables.assetId))}`)
+      return { contents: [{ uri: uri.href, mimeType: file.contentType, blob: Buffer.from(file.bytes).toString("base64") }] }
+    })
+  server.registerTool("shitu_get_image_text_zip", {
+    title: "下载图文成品", description: "返回指定图文版本的受保护 ZIP，包含已完成页面和发布文案。",
+    inputSchema: { itemId: z.string().min(1), version: z.number().int().positive() }, annotations: readOnlyAnnotations(),
+  }, async ({ itemId, version }) => resourceLink({ uri: `shitu://image-text/${encodeURIComponent(itemId)}/${version}.zip`, name: `${itemId}.zip`, description: "图文成品与发布文案", mimeType: "application/zip" }))
+  server.registerResource("shitu-image-text-zip", new ResourceTemplate("shitu://image-text/{itemId}/{version}.zip", { list: undefined }),
+    { title: "图文成品", mimeType: "application/zip" }, async (uri, variables) => {
+      const file = await api.requestBinary(`/image-text/${encodeURIComponent(variable(variables.itemId))}/download${agentQuery({ version: variable(variables.version) })}`)
+      return { contents: [{ uri: uri.href, mimeType: file.contentType, blob: Buffer.from(file.bytes).toString("base64") }] }
+    })
   return server
 }

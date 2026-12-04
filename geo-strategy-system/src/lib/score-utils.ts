@@ -8,6 +8,7 @@ import type {
   PenetrationQuestionCategory,
   PenetrationQuestionIntentHint,
   PenetrationQuestionStat,
+  PenetrationRecommendationSample,
   PerModelRate,
 } from "@/types"
 import {
@@ -22,6 +23,8 @@ import {
 } from "@/lib/penetration/sample-design"
 import { isPenetrationExtractionUsable } from "@/lib/penetration/entity-extraction"
 import { distinctPenetrationQuestions } from "@/lib/penetration/user-location"
+import { createPenetrationRecommendationAnalyzer } from "@/lib/penetration/recommendation"
+import { summarizeRecommendations } from "@/lib/penetration/recommendation-summary"
 
 // 宽松匹配：把空格/大小写差异都抹掉后，任一方包含另一方即视为同一品牌
 // 例：用户填 "势途"、模型返回 "势途GEO" / "势途 GEO" → 都识别为我方
@@ -157,12 +160,13 @@ export function aggregatePenetration(
   subjectType: AnalysisSubjectType = "brand",
   options: PenetrationAggregateOptions = {},
 ): PenetrationAggregated {
+  const observedBrands = collectObservedSubjects(byModel, subjectType)
   const resolver = createSubjectResolver({
     subjectType,
     ourBrand,
     brandAliases,
     competitors,
-    observedBrands: collectObservedSubjects(byModel, subjectType),
+    observedBrands,
   })
   const brandCount = new Map<string, {
     displayName: string
@@ -189,6 +193,14 @@ export function aggregatePenetration(
     .filter(([name, count]) => count >= 2 && name.length >= 4)
     .map(([name]) => name)
     .sort((a, b) => b.length - a.length)
+  const checkRecommendation = subjectType === "brand"
+    ? createPenetrationRecommendationAnalyzer({
+        ourBrand, brandAliases, competitors, subjectType,
+        observedBrands, excludedSubjects: options.excludedSubjects,
+      })
+    : undefined
+  const recommendationSamples: PenetrationRecommendationSample[] = []
+  const recommendationsByQuestion = new Map<string, PenetrationRecommendationSample[]>()
   const exactQuestionRates = new Map<string, RateAccumulator>()
   const questionEntries = new Map<string, QuestionAccumulator>()
   // Matched through the resolver, so every variant of an excluded name goes too.
@@ -231,7 +243,7 @@ export function aggregatePenetration(
     if (!items) continue
     let modelMentions = 0
     let validModelSlots = 0
-    for (const it of items) {
+    for (const [itemIndex, it] of items.entries()) {
       // API 失败、熔断和空回复不属于有效模型回答，不能稀释渗透率。
       if (!it.answer?.trim()) continue
       allQuestions.add(it.question)
@@ -267,6 +279,22 @@ export function aggregatePenetration(
       const sample = sampleByQuestion.get(questionKey(it.question))
         || buildPenetrationQuestionSamples([it.question])[0]
       const exactKey = questionKey(it.question)
+      if (checkRecommendation) {
+        const reading = checkRecommendation(it)
+        // Historical records can disagree about a name. A confirmed top-three
+        // hit must also be a mention in the primary metric for this answer.
+        const needsReview = !hitOurInThisSlot && reading.targetInTop3 === true
+        const record: PenetrationRecommendationSample = {
+          model: model as ModelKey, itemIndex, question: it.question,
+          status: needsReview ? "uncertain" : reading.status,
+          targetRank: needsReview ? null : reading.targetRank,
+          top3: needsReview ? [] : reading.top3.map(({ key, brand, evidence, isTarget }) => ({ key, brand, evidence, isTarget })),
+        }
+        recommendationSamples.push(record)
+        const group = recommendationsByQuestion.get(exactKey)
+        if (group) group.push(record)
+        else recommendationsByQuestion.set(exactKey, [record])
+      }
       recordRate(exactQuestionRates, exactKey, hitOurInThisSlot)
       const questionEntry = questionEntries.get(exactKey) ?? {
         question: it.question.trim(),
@@ -351,7 +379,10 @@ export function aggregatePenetration(
   const askedOrder = new Map(representativeQuestions(byModel).map((question, index) => [questionKey(question), index]))
   const questionStats = Array.from(questionEntries)
     .sort(([left], [right]) => (askedOrder.get(left) ?? Infinity) - (askedOrder.get(right) ?? Infinity))
-    .map(([, entry]) => questionStat(entry, targetName))
+    .map(([key, entry]) => ({
+      ...questionStat(entry, targetName),
+      ...(checkRecommendation ? { recommendation: summarizeRecommendations(recommendationsByQuestion.get(key) ?? []) } : {}),
+    }))
 
   const missedQuestions = Array.from(allQuestions).filter(q => !mentionedByAnyModel.has(q))
 
@@ -432,6 +463,9 @@ export function aggregatePenetration(
 
   return {
     penetrationRate: totalSlots ? ourMentions / totalSlots : 0,
+    ...(checkRecommendation ? { recommendation: {
+      ...summarizeRecommendations(recommendationSamples), samples: recommendationSamples,
+    } } : {}),
     ourMentions,
     totalSlots,
     plannedSlots,

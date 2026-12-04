@@ -40,7 +40,7 @@ export function LegalPage({
             <div className="geo-section-kicker">
               Legal
             </div>
-            <h1 className="mt-2 text-2xl font-bold tracking-tight text-slate-950 md:text-3xl">
+            <h1 className="geo-display-title mt-2 text-2xl font-bold tracking-tight text-slate-950 md:text-3xl">
               {title}
             </h1>
             <p className="mt-3 text-sm leading-7 text-slate-600">{summary}</p>

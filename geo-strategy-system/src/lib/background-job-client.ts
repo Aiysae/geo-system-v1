@@ -65,7 +65,7 @@ async function requestApiJson<TResult>(
       )
     }
 
-    let data: TResult & { error?: string }
+    let data: TResult & { error?: string; code?: string; jobId?: string }
     try {
       data = await readApiJson(response, label)
     } catch (error) {
@@ -80,9 +80,13 @@ async function requestApiJson<TResult>(
     }
 
     if (!response.ok) {
+      // An identified detection is a business conflict, not a transient
+      // creation lock. Retrying it after that job ends could charge a new run.
+      const existingDetection = response.status === 409
+        && data.code === "PENETRATION_CLIENT_BUSY" && Boolean(data.jobId)
       throw new BackgroundJobRequestError(
         data.error || `${label}失败（HTTP ${response.status}）`,
-        retryableStatus(response.status),
+        !existingDetection && retryableStatus(response.status),
       )
     }
     return data

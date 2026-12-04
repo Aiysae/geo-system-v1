@@ -37,6 +37,7 @@ import {
   UserRound,
   WandSparkles,
 } from "lucide-react"
+import { MODULE_ICONS } from "@/components/ui/module-icon"
 import BrandRankingCard from "@/components/penetration/brand-ranking-card"
 import ModelRateTrend from "@/components/penetration/model-rate-trend"
 import PenetrationDonut from "@/components/penetration/penetration-donut"
@@ -61,13 +62,13 @@ type InsightTab = "research" | "diagnosis" | "difficulty"
 
 const STEPS = [
   { id: 0, label: "开始体验", short: "开始", icon: GraduationCap },
-  { id: 1, label: "建立分析档案", short: "档案", icon: Building2 },
-  { id: 2, label: "疑问句检测", short: "检测", icon: SearchCheck },
-  { id: 3, label: "查看渗透结果", short: "结果", icon: BarChart3 },
-  { id: 4, label: "诊断难度与成本", short: "诊断", icon: Gauge },
-  { id: 5, label: "形成关键词策略", short: "策略", icon: ListChecks },
-  { id: 6, label: "生成内容资产", short: "内容", icon: FileText },
-  { id: 7, label: "报告与持续反馈", short: "交付", icon: BadgeCheck },
+  { id: 1, label: "建立分析档案", short: "档案", icon: MODULE_ICONS.brand },
+  { id: 2, label: "疑问句检测", short: "检测", icon: MODULE_ICONS.penetration },
+  { id: 3, label: "查看渗透结果", short: "结果", icon: MODULE_ICONS.reports },
+  { id: 4, label: "诊断难度与成本", short: "诊断", icon: MODULE_ICONS.difficulty },
+  { id: 5, label: "形成关键词策略", short: "策略", icon: MODULE_ICONS.keyword },
+  { id: 6, label: "生成内容资产", short: "内容", icon: MODULE_ICONS.article },
+  { id: 7, label: "报告与持续反馈", short: "交付", icon: MODULE_ICONS.feedback },
 ] as const
 
 const STANDARD_FLOW = STEPS.map(step => step.id)
@@ -1024,7 +1025,7 @@ function ArticleStep({
           </span>
         </div>
         <div className="p-5 sm:p-7">
-          <h2 className="geo-display-title text-2xl leading-tight text-slate-950">{demo.article.title}</h2>
+          <h2 className="font-sans text-2xl font-bold leading-tight text-slate-950">{demo.article.title}</h2>
           <p className="mt-4 text-sm leading-7 text-slate-600">{demo.article.introduction}</p>
           <h3 className="mt-6 border-l-3 border-[#1677FF] pl-3 text-base font-semibold text-slate-900">
             {demo.article.sectionTitle}

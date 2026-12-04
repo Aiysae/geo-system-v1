@@ -7,7 +7,7 @@ import type {
 
 export type QuestionWorkspacePhase = "active" | "succeeded" | "failed" | "cancelled"
 
-function progressFromJob(job: QuestionJobRecord): QuestionJobProgress {
+export function progressFromJob(job: QuestionJobRecord): QuestionJobProgress {
   return {
     completedCount: job.completedCount,
     totalCount: job.totalCount,

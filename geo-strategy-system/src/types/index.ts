@@ -17,6 +17,9 @@ import type {
 } from "./geo-methodology"
 import type { TeamPermissionKey, TeamRole } from "@/lib/team-permissions"
 import type { ClientPenetrationResultDetail } from "@/lib/client-account-policy"
+import type { ArticleOutputKind } from "./content-output"
+
+export type { ContentOutputKind, ArticleOutputKind } from "./content-output"
 
 export type {
   AgentActionName,
@@ -278,6 +281,8 @@ export type ArticleQuestionSelectionType =
   | "non_recommendation"
 
 export interface ArticleBatchQuestionTask {
+  methodKey?: GeoMethodologyKey
+  outputKind?: ArticleOutputKind
   questionId?: string
   materialId?: string
   questionSource?: ArticleQuestionSource
@@ -320,8 +325,11 @@ export type BackgroundJobKind =
   | "knowledgeImport"
   | "keywordAdvantages"
   | "keywordStrategy"
+  | "keywordTitles"
   | "keywordWebsitePrompt"
   | "videoProduction"
+  | "imageTextGeneration"
+  | "imageTextImage"
 
 export type BackgroundJobStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled"
 
@@ -363,6 +371,7 @@ export interface BackgroundJobResultMarker {
 
 export interface ArticleGenerationState {
   promptKey: ArticlePromptKey
+  outputKind?: ArticleOutputKind
   modelProvider: ArticleModelProviderKey
   model: string
   modelSelectionSource?: "default" | "user"
@@ -388,6 +397,7 @@ export interface ArticleGenerationState {
   business: string
   advantages: string
   audience: string
+  audiencePersonaId?: string
   extraRequirements: string
   videoScriptConfig?: ArticleVideoScriptConfig
   selectedQuestionTask?: ArticleBatchQuestionTask
@@ -462,8 +472,10 @@ export interface ArticleDistributionMetadata {
 }
 
 export interface ArticleGenerationLineage {
+  audiencePersonaId?: string
   generationId: string
   promptKey: ArticlePromptKey
+  outputKind?: ArticleOutputKind
   primarySubject: string
   comparisonSubjects: string[]
   questionId?: string
@@ -575,6 +587,8 @@ export interface ArticleMediaJobRecord {
 
 export interface ArticleBatchItemRecord {
   id: string
+  methodKey?: GeoMethodologyKey
+  outputKind?: ArticleOutputKind
   position: number
   topic: string
   brief: string
@@ -633,6 +647,7 @@ export interface ArticleBatchRecord {
   clientId: string
   mode?: "standard" | "strategy"
   promptKey: ArticlePromptKey
+  outputKind?: ArticleOutputKind
   promptTitle: string
   modelProvider: ArticleModelProviderKey
   model: string
@@ -947,6 +962,8 @@ export type PenetrationPromptPurity =
   | "unknown"
 
 export interface PenetrationRequestAudit {
+  /** From the actual native search tool payload, linked to the successful search response. Not client settings. */
+  searchLocationReceipt?: { city?: string; region?: string; providerRequestId: string; via: "native_web_search_tool" }
   schemaVersion: 1
   endpointHost: string
   model: string
@@ -1125,7 +1142,30 @@ export interface PenetrationSampleQuality {
   warnings: string[]
 }
 
+export interface PenetrationRecommendationSample {
+  model: ModelKey
+  /** Position in the original model response array, including empty attempts. */
+  itemIndex: number
+  question: string
+  status: "succeeded" | "uncertain" | "pending" | "failed"
+  top3: Array<{ key: string; brand: string; evidence: string; isTarget: boolean }>
+  targetRank: number | null
+}
+
+export interface PenetrationRecommendationSummary {
+  total: number
+  hits: number
+  pending: number
+  /** A final rate exists only when all nonempty answers are resolved. */
+  rate: number | null
+}
+
+export interface PenetrationRecommendationReport extends PenetrationRecommendationSummary {
+  samples: PenetrationRecommendationSample[]
+}
+
 export interface PenetrationAggregated {
+  recommendation?: PenetrationRecommendationReport
   penetrationRate: number
   ourMentions: number
   totalSlots: number
@@ -1172,6 +1212,7 @@ export interface PenetrationQuestionBrand {
 
 /** One question on its own: how often we come up, where we rank, who leads. */
 export interface PenetrationQuestionStat {
+  recommendation?: PenetrationRecommendationSummary
   question: string
   /** Answers with text. */
   answers: number
@@ -1191,6 +1232,8 @@ export interface PenetrationQuestionStat {
 /** One model's answers re-run after the report was produced. */
 export interface PenetrationModelRerunRecord {
   model: ModelKey
+  /** Present when only this question was re-run. */
+  question?: string
   jobId: string
   rerunAt: string
   questionCount: number
@@ -1209,12 +1252,13 @@ export interface PenetrationResult {
 }
 
 export type PenetrationJobStatus = "queued" | "running" | "succeeded" | "blocked" | "failed" | "cancelled"
-export type PenetrationJobOperation = "replace" | "append" | "model_rerun"
+export type PenetrationJobOperation = "replace" | "append" | "model_rerun" | "question_rerun"
 export type PenetrationModelRerunMode = "overwrite" | "compare"
 export type PenetrationModelRerunDecision = "running" | "pending" | "applied" | "discarded" | "undone"
 
 /** Per-model figures that show whether one model's data can be trusted. */
 export interface PenetrationModelStats {
+  recommendation?: PenetrationRecommendationSummary
   model: ModelKey
   answers: number
   ourMentions: number
@@ -1234,13 +1278,18 @@ export interface PenetrationModelStats {
 
 /** Before and after one model's re-run, small enough to send on every poll. */
 export interface PenetrationModelRerunSnapshot {
+  recommendation?: PenetrationRecommendationSummary
   overallRate: number
   ourRanking: number | null
   model?: PenetrationModelStats
+  question?: PenetrationQuestionStat
 }
 
 export interface PenetrationModelRerunState {
   model: ModelKey
+  /** A question re-run uses the same comparison/overwrite lifecycle. */
+  question?: string
+  models?: ModelKey[]
   mode: PenetrationModelRerunMode
   decision: PenetrationModelRerunDecision
   questionCount: number
@@ -1314,6 +1363,13 @@ export type PenetrationHistoryStatus = "succeeded" | "partial" | "cancelled" | "
 export type PenetrationHistorySource = "job" | "workspace_backfill"
 
 export interface PenetrationHistoryRequestSnapshot {
+  /** Frozen at execution; absent in older history, never inferred from today's client settings. */
+  quoteSampling?: {
+    version: 1
+    userLocation: PenetrationUserLocation | null
+    samplesPerQuestion: number
+    excludedSubjects: string[]
+  }
   clientId: string
   clientName: string
   subjectType?: AnalysisSubjectType
@@ -1391,6 +1447,13 @@ export interface PenetrationHistoryListItem {
   status: PenetrationHistoryStatus
   source: PenetrationHistorySource
   summary: PenetrationHistorySummary
+  /** Coverage of the merged report, when requested for a scoped rerun. */
+  rerunReportScope?: {
+    models: ModelKey[]
+    questions: string[]
+    completedSlots: number
+    plannedSlots?: number | null
+  }
   createdAt: string
   completedAt?: string
   updatedAt: string

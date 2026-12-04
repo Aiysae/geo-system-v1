@@ -123,7 +123,7 @@ export default function PenetrationSampleQualityPanel({
 
       {quality.warnings.length > 0 ? (
         <div className="border-t border-amber-100 bg-amber-50/70 px-4 py-2.5 text-[10px] leading-5 text-amber-800">
-          {quality.warnings.slice(0, compact ? 1 : 3).join(" ")}
+          {quality.warnings.slice(0, compact ? 1 : 3).join(" ").replaceAll("渗透率", "提及率")}
         </div>
       ) : null}
     </section>

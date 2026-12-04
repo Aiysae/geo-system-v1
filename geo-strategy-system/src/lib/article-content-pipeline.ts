@@ -392,6 +392,7 @@ export function buildArticleSemanticJudgePrompt(args: {
   plan: ArticleContentPlan
   article: string
   articleFormat?: Exclude<GeoArticleFormatKey, "auto">
+  methodInstructions?: string
 }): string {
   const format = args.articleFormat ? getGeoArticleFormat(args.articleFormat) : undefined
   return [
@@ -402,7 +403,9 @@ export function buildArticleSemanticJudgePrompt(args: {
     ARTICLE_FACT_BOUNDARY_RULES,
     "写作方与审核方共用以下主体证据规则，按同一口径判断：",
     ARTICLE_SUBJECT_EVIDENCE_RULES,
-    "按任务档案中已经解析的文章形态评判结构，不强行要求每一篇都写成榜单、实测或白皮书；缺少材料不能靠编造补齐。",
+    args.methodInstructions
+      ? "按本次方法规范和写作计划评判结构，文章形态只控制呈现方式，不另加旧模板章节；缺少材料不能靠编造补齐。"
+      : "按任务档案中已经解析的文章形态评判结构，不强行要求每一篇都写成榜单、实测或白皮书；缺少材料不能靠编造补齐。",
     "score 和六项 dimensions 必须填写实际判断的 0-100 分，不能照抄格式示例中的 0。80 分以上且无阻断问题才通过。",
     "只列真实且可执行的问题，合并同一根因；优先列最多 4 个主要问题，每条 message 与 repairInstruction 各不超过 80 字。不要复述全文。",
     "只输出：",
@@ -424,7 +427,10 @@ export function buildArticleSemanticJudgePrompt(args: {
         blocking: true,
       }],
     }, null, 2),
-    ...(format ? [
+    ...(args.methodInstructions ? [
+      "【本次固定的方法规范，与正文生成相同】",
+      args.methodInstructions,
+    ] : format ? [
       "【本次已解析的形态规则，与正文生成相同】",
       `文章形态：${format.title}；表格策略：${format.tablePolicy}；标准结构：${format.answerPattern.join("、")}`,
       ...format.instructions,

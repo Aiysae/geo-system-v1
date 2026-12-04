@@ -6,7 +6,6 @@ import { useEffect, useMemo, useState } from "react"
 import {
   AlertTriangle,
   ArrowLeft,
-  Bot,
   Check,
   CircleCheck,
   Clipboard,
@@ -20,6 +19,7 @@ import {
   TerminalSquare,
   Trash2,
 } from "lucide-react"
+import { ModuleBadge } from "@/components/ui/module-icon"
 import {
   AGENT_INTEGRATIONS,
   integrationByKey,
@@ -245,7 +245,7 @@ export function AgentManager({ userName }: { userName: string }) {
           <Link href="/account?tab=settings" className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-[#0958D9]">
             <ArrowLeft className="h-4 w-4" />我的主页
           </Link>
-          <Image src="/brand/shitu-lockup-transparent-v2.png" alt="势途 GEO" width={140} height={42} className="h-8 w-auto object-contain" />
+          <Image src="/brand/shitu-lockup-transparent-v2.png" unoptimized alt="势途 GEO" width={140} height={42} className="h-8 w-auto object-contain" />
         </div>
       </header>
 
@@ -253,8 +253,8 @@ export function AgentManager({ userName }: { userName: string }) {
         <section className="overflow-hidden rounded-lg bg-[linear-gradient(118deg,#001D66_0%,#0958D9_46%,#00AEEA_100%)] px-5 py-5 text-white shadow-[0_16px_42px_rgba(9,88,217,.2)] sm:px-7">
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
             <div>
-              <div className="flex items-center gap-2 text-xs font-semibold text-cyan-100"><Bot className="h-4 w-4" />Agent 控制台</div>
-              <h1 className="mt-2 text-2xl font-bold">让 Agent 安全操作势途 GEO</h1>
+              <div className="flex items-center gap-2 text-xs font-semibold text-cyan-100"><ModuleBadge module="agent" size="sm" tone="dark" style={{ width: 16, height: 16 }} />Agent 控制台</div>
+              <h1 className="geo-display-title mt-2 text-2xl font-bold">让 Agent 安全操作势途 GEO</h1>
               <p className="mt-2 max-w-2xl text-xs leading-5 text-blue-50/75">为 {userName} 创建独立密钥，按客户、模块和积分预算授权。Agent 产生的任务、积分和报告与网页端完全一致，并保留审计记录。</p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -295,7 +295,7 @@ export function AgentManager({ userName }: { userName: string }) {
                       setConnectionResult("")
                       if (name === "我的工作 Agent" || name.includes("· 工作 Agent")) setName(`${item.shortLabel} · 工作 Agent`)
                     }} className={`relative min-h-20 rounded-lg border px-3 py-3 text-left transition ${selected ? "border-[#1677FF] bg-[#F0F7FF] ring-2 ring-blue-100" : "border-slate-200 hover:border-[#69B1FF]"}`}>
-                      <span className="flex items-center gap-2 text-xs font-bold"><Bot className={`h-4 w-4 ${selected ? "text-[#1677FF]" : "text-slate-400"}`} />{item.label}{item.recommended ? <span className="rounded bg-cyan-100 px-1.5 py-0.5 text-[9px] text-cyan-700">推荐</span> : null}</span>
+                      <span className="flex items-center gap-2 text-xs font-bold"><ModuleBadge module="agent" size="sm" style={{ width: 16, height: 16 }} />{item.label}{item.recommended ? <span className="rounded bg-cyan-100 px-1.5 py-0.5 text-[9px] text-cyan-700">推荐</span> : null}</span>
                       <span className="mt-1.5 block text-[10px] leading-4 text-slate-500">{item.description}</span>
                     </button>
                   })}

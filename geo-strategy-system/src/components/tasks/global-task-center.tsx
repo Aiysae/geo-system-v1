@@ -7,7 +7,6 @@ import {
   ChevronRight,
   CircleAlert,
   Clock3,
-  ListChecks,
   LoaderCircle,
   RefreshCw,
   Square,
@@ -22,6 +21,8 @@ import {
 } from "@/types/task-center"
 import { WORKSPACE_NAVIGATION_EVENT } from "@/lib/workspace-navigation"
 import { notifyDesktop } from "@/lib/desktop-runtime"
+import { ModuleIcon } from "@/components/ui/module-icon"
+import { useNotificationToasts } from "@/components/notifications/notification-toast-provider"
 
 const EMPTY_RESPONSE: TaskCenterListResponse = {
   tasks: [],
@@ -153,7 +154,7 @@ export function GlobalTaskCenter({ userId }: { userId: string }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
   const [actionMessage, setActionMessage] = useState("")
-  const [toasts, setToasts] = useState<TaskCenterTask[]>([])
+  const { pushToasts, dismissToast } = useNotificationToasts(`tasks:${userId}`)
   const [cancelTarget, setCancelTarget] = useState<TaskCenterTask | null>(null)
   const [cancellingIds, setCancellingIds] = useState<Set<string>>(new Set())
   const previousStatusesRef = useRef(new Map<string, TaskCenterStatus>())
@@ -167,6 +168,21 @@ export function GlobalTaskCenter({ userId }: { userId: string }) {
     saveDisplayedIds(userId, displayedIdsRef.current)
     if (broadcast) channelRef.current?.postMessage({ type: "displayed", id })
   }, [userId])
+
+  const markRead = useCallback(async (taskId: string) => {
+    setSnapshot(current => ({
+      ...current,
+      tasks: current.tasks.map(task => task.id === taskId ? { ...task, unread: false } : task),
+      unreadCount: Math.max(0, current.unreadCount - (
+        current.tasks.find(task => task.id === taskId)?.unread ? 1 : 0
+      )),
+    }))
+    await fetch(`/api/task-center/${encodeURIComponent(taskId)}`, {
+      method: "PATCH",
+      credentials: "same-origin",
+      cache: "no-store",
+    }).catch(() => undefined)
+  }, [])
 
   const applyResponse = useCallback((next: TaskCenterListResponse) => {
     const previous = previousStatusesRef.current
@@ -183,7 +199,6 @@ export function GlobalTaskCenter({ userId }: { userId: string }) {
         const finishedAt = Date.parse(task.finishedAt || task.updatedAt)
         return Number.isFinite(finishedAt) && finishedAt >= recentCutoff
       })
-      .slice(0, 3)
 
     for (const task of completed) rememberDisplayed(task.id)
     if (completed.length > 0) {
@@ -195,17 +210,28 @@ export function GlobalTaskCenter({ userId }: { userId: string }) {
           actionUrl: task.resultUrl,
         })
       }
-      setToasts(current => {
-        const known = new Set(current.map(task => task.id))
-        return [...current, ...completed.filter(task => !known.has(task.id))].slice(-3)
-      })
+      pushToasts(completed.map(task => ({
+        id: task.id,
+        context: `${MODULE_LABELS[task.module]} · ${STATUS_LABELS[task.status]}`,
+        title: task.title,
+        body: task.error || task.stage || STATUS_LABELS[task.status],
+        icon: <TerminalStatusIcon status={task.status} />,
+        iconClassName: statusTone(task.status),
+        href: task.resultUrl,
+        actionLabel: "查看结果",
+        onAction: event => {
+          openWorkspaceResult(event, task.resultUrl as string)
+          void markRead(task.id)
+          void restoreWorkspaceResult(task)
+        },
+      })))
     }
 
     previousStatusesRef.current = new Map(next.tasks.map(task => [task.id, task.status]))
     initializedRef.current = true
     activeCountRef.current = next.activeCount
     setSnapshot(next)
-  }, [rememberDisplayed])
+  }, [markRead, pushToasts, rememberDisplayed])
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -240,7 +266,7 @@ export function GlobalTaskCenter({ userId }: { userId: string }) {
         const payload = event.data as { type?: string; id?: string }
         if (payload.type === "displayed" && payload.id) {
           rememberDisplayed(payload.id, false)
-          setToasts(current => current.filter(task => task.id !== payload.id))
+          dismissToast(payload.id)
         }
       }
       channelRef.current = channel
@@ -250,7 +276,7 @@ export function GlobalTaskCenter({ userId }: { userId: string }) {
       channelRef.current?.close()
       channelRef.current = null
     }
-  }, [rememberDisplayed, userId])
+  }, [dismissToast, rememberDisplayed, userId])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -280,26 +306,7 @@ export function GlobalTaskCenter({ userId }: { userId: string }) {
     }
   }, [refresh])
 
-  useEffect(() => {
-    if (toasts.length === 0) return
-    const timer = setTimeout(() => setToasts(current => current.slice(1)), 12_000)
-    return () => clearTimeout(timer)
-  }, [toasts])
 
-  const markRead = useCallback(async (taskId: string) => {
-    setSnapshot(current => ({
-      ...current,
-      tasks: current.tasks.map(task => task.id === taskId ? { ...task, unread: false } : task),
-      unreadCount: Math.max(0, current.unreadCount - (
-        current.tasks.find(task => task.id === taskId)?.unread ? 1 : 0
-      )),
-    }))
-    await fetch(`/api/task-center/${encodeURIComponent(taskId)}`, {
-      method: "PATCH",
-      credentials: "same-origin",
-      cache: "no-store",
-    }).catch(() => undefined)
-  }, [])
 
   const markAllRead = useCallback(async () => {
     setSnapshot(current => ({
@@ -378,7 +385,8 @@ export function GlobalTaskCenter({ userId }: { userId: string }) {
           >
             <div className="flex items-center justify-between border-b border-[#DDEBFA] px-4 py-3.5">
               <div>
-                <h2 id="global-task-center-title" className="text-base font-semibold text-slate-900">
+                <h2 id="global-task-center-title" className="flex items-center gap-2 text-base font-semibold text-slate-900">
+                  <ModuleIcon module="tasks" className="h-4 w-4 text-[#0958D9]" />
                   任务中心
                 </h2>
                 <p className="mt-0.5 text-[11px] text-slate-500">
@@ -548,61 +556,7 @@ export function GlobalTaskCenter({ userId }: { userId: string }) {
         </>
       ) : null}
 
-      <div className="pointer-events-none fixed right-4 top-20 z-[82] flex w-[min(360px,calc(100vw-2rem))] flex-col gap-2 sm:right-6">
-        {toasts.map(task => {
-          return (
-            <div
-              key={task.id}
-              className="pointer-events-auto overflow-hidden rounded-lg border border-[#B7D9FF] bg-white shadow-[0_22px_60px_-26px_rgba(0,65,160,0.65)]"
-              role="status"
-            >
-              <div className="flex items-start gap-3 p-3.5">
-                <span className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md ring-1 ${statusTone(task.status)}`}>
-                  <TerminalStatusIcon status={task.status} className="h-4 w-4" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-semibold text-slate-900">{task.title}</p>
-                  <p className="mt-1 line-clamp-2 text-xs leading-5 text-slate-500">
-                    {task.error || task.stage || STATUS_LABELS[task.status]}
-                  </p>
-                  <div className="mt-2 flex items-center gap-3">
-                    {task.resultUrl ? (
-                      <a
-                        href={task.resultUrl}
-                        onClick={event => {
-                          openWorkspaceResult(event, task.resultUrl as string)
-                          void markRead(task.id)
-                          void restoreWorkspaceResult(task)
-                          setToasts(current => current.filter(item => item.id !== task.id))
-                        }}
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-[#0958D9]"
-                      >
-                        查看结果
-                        <ChevronRight className="h-3.5 w-3.5" />
-                      </a>
-                    ) : null}
-                    <button
-                      type="button"
-                      onClick={() => setToasts(current => current.filter(item => item.id !== task.id))}
-                      className="text-xs text-slate-400 hover:text-slate-600"
-                    >
-                      稍后查看
-                    </button>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setToasts(current => current.filter(item => item.id !== task.id))}
-                  className="text-slate-300 hover:text-slate-500"
-                  aria-label="关闭完成提醒"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-          )
-        })}
-      </div>
+
     </>,
     document.body,
   ) : null
@@ -616,7 +570,7 @@ export function GlobalTaskCenter({ userId }: { userId: string }) {
         aria-label="打开任务中心"
         title={snapshot.activeCount > 0 ? `${snapshot.activeCount} 个任务正在处理` : "任务中心"}
       >
-        <ListChecks className="h-4 w-4" />
+        <ModuleIcon module="tasks" className="h-4 w-4" />
         {snapshot.unreadCount > 0 ? (
           <span className="absolute -right-1.5 -top-1.5 flex min-h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold leading-4 text-white ring-2 ring-[#001D66]">
             {snapshot.unreadCount > 99 ? "99+" : snapshot.unreadCount}
@@ -660,7 +614,7 @@ function TaskRow({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <p className="truncate text-xs font-semibold text-slate-900">{task.title}</p>
-            <span className="text-[10px] text-slate-400">{MODULE_LABELS[task.module]}</span>
+            <span className="inline-flex items-center gap-1 text-[10px] text-slate-400"><ModuleIcon module={task.module === "report" ? "reports" : task.module} className="h-3 w-3" />{MODULE_LABELS[task.module]}</span>
           </div>
           <p className="mt-1 line-clamp-2 text-[11px] leading-5 text-slate-500">
             {task.error || task.stage || STATUS_LABELS[task.status]}

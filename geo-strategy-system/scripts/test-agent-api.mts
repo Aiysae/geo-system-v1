@@ -15,6 +15,8 @@ process.env.PENETRATION_AUTOMATION_STORE = "file"
 process.env.PENETRATION_AUTOMATION_FILE = path.join(directory, "penetration-automations.json")
 process.env.CLIENT_FEEDBACK_AUTOMATION_STORE = "file"
 process.env.CLIENT_FEEDBACK_AUTOMATION_FILE = path.join(directory, "feedback-automations.json")
+process.env.PENETRATION_HISTORY_STORE = "file"
+process.env.PENETRATION_HISTORY_FILE = path.join(directory, "history.json")
 process.env.SYSTEM_OUTPUT_STORE = "file"
 process.env.SYSTEM_OUTPUT_FILE = path.join(directory, "system-outputs.json")
 process.env.AUTH_SECRET = "agent-test-secret-with-at-least-thirty-two-characters"
@@ -32,13 +34,13 @@ delete process.env.DATABASE_URL
 
 try {
   const proxyModule = await import("../src/proxy")
-  const publicGuide = proxyModule.proxy(new NextRequest("http://localhost/agent"))
+  const publicGuide = await proxyModule.proxy(new NextRequest("http://localhost/agent", { headers: { host: "localhost" } }))
   assert.equal(publicGuide.status, 200)
   assert.match(String(publicGuide.headers.get("cache-control")), /s-maxage=3600/)
-  const publicCli = proxyModule.proxy(new NextRequest("http://localhost/downloads/shitu-geo.mjs"))
+  const publicCli = await proxyModule.proxy(new NextRequest("http://localhost/downloads/shitu-geo.mjs", { headers: { host: "localhost" } }))
   assert.equal(publicCli.status, 200)
   assert.match(String(publicCli.headers.get("cache-control")), /s-maxage=3600/)
-  const privateAgentCenter = proxyModule.proxy(new NextRequest("http://localhost/account/agents"))
+  const privateAgentCenter = await proxyModule.proxy(new NextRequest("http://localhost/account/agents", { headers: { host: "localhost" } }))
   assert.equal(privateAgentCenter.status, 307)
   assert.match(String(privateAgentCenter.headers.get("location")), /sign-in/)
 
@@ -858,7 +860,7 @@ try {
     externalDocs: { url: string }
     components: { schemas: { AgentScope: { enum: string[] } } }
   }
-  assert.equal(openapi.info.version, "1.10.0")
+  assert.equal(openapi.info.version, "1.11.0")
   assert.ok(openapi.paths["/plan"])
   assert.ok(openapi.paths["/actions/{action}"])
   assert.ok(openapi.paths["/actions/penetration.run"])
@@ -889,6 +891,47 @@ try {
   const openapiRoute = await import("../src/app/api/agent/v1/openapi.json/route")
   const trustedOpenapi = await openapiRoute.GET(new Request("https://malicious-host.example/api/agent/v1/openapi.json"))
   assert.equal((await trustedOpenapi.json()).externalDocs.url, "https://shitugeo.top/agent")
+
+  // Updated surfaces: real routes with isolated records, no paid model calls.
+  const { saveVideoProductionItem, newVideoProductionId } = await import("../src/lib/video-production/store")
+  const { DEFAULT_VIDEO_PRODUCTION_SETTINGS } = await import("../src/lib/video-production/options")
+  const videoId = newVideoProductionId("vpi")
+  const video = {
+    id: videoId, batchId: "vpb_fixture", clientId: "client-agent-test",
+    dataOwnerUserId: user.id, createdByUserId: user.id, requestId: "video_fixture_0001",
+    question: "测试视频", advantage: "测试优势", settings: DEFAULT_VIDEO_PRODUCTION_SETTINGS,
+    status: "succeeded" as const, createdAt: now, updatedAt: now,
+    script: { title: "原始标题", coverTitle: "封面", coverImageBrief: "配图", perspective: "知识", description: "说明", tags: [], estimatedSeconds: 60, segments: [] },
+  }
+  await saveVideoProductionItem(video)
+  const videoPayload = { clientId: "client-agent-test", itemId: videoId, requestId: "agent_video_read_0001" }
+  const videoRead = await callAgentAction("video.get", videoPayload)
+  assert.equal(videoRead.status, 200)
+  assert.equal((await videoRead.json()).data.result.item.script.title, "原始标题")
+  await saveVideoProductionItem({ ...video, script: { ...video.script, title: "更新标题" } })
+  const freshVideoRead = await callAgentAction("video.get", videoPayload)
+  assert.equal((await freshVideoRead.json()).data.result.item.script.title, "更新标题", "Read actions must not replay stale state")
+  const editVideo = await callAgentAction("video.update", { ...videoPayload, requestId: "agent_video_edit_0001", script: { title: "编辑标题" } }, fullToken.token)
+  assert.equal(editVideo.status, 200)
+  assert.equal((await editVideo.json()).data.result.item.script.title, "编辑标题")
+  await createWorkspaceClient(user.id, { id: "client-video-other", name: "另一个客户", ourBrand: "其他", questions: [], competitors: [], selectedModels: [], createdAt: now, updatedAt: now })
+  const foreignId = newVideoProductionId("vpi")
+  await saveVideoProductionItem({ ...video, id: foreignId, clientId: "client-video-other" })
+  const crossClient = await callAgentAction("video.get", { ...videoPayload, itemId: foreignId })
+  assert.equal(crossClient.status, 403, "A valid user-owned item from another client must be denied")
+  const restrictedPublisher = await callAgentAction("publishing.local.read", { clientId: "client-agent-test", requestId: "agent_local_deny_0001", operation: "state", dryRun: true }, fullToken.token)
+  assert.equal(restrictedPublisher.status, 403, "Selected-client tokens cannot access a user-wide publisher")
+  const { mutateWorkspaceClientLatest } = await import("../src/lib/workspace-store")
+  await mutateWorkspaceClientLatest({ userId: user.id, clientId: "client-agent-test", mutate: () => ({ patch: { penetrationSamplesPerQuestion: 3 } }) })
+  const { prepareAgentAction } = await import("../src/lib/agent/action-preparation")
+  const prepared = await prepareAgentAction("penetration.run", { clientId: "client-agent-test", requestId: "agent_sampling_0001" }, budgetAuth)
+  assert.equal(prepared.samplesPerQuestion, 3, "Estimate must use saved sampling when omitted")
+  const historyList = await callAgentAction("penetration.history.list", { clientId: "client-agent-test", requestId: "agent_history_list_0001" })
+  assert.equal(historyList.status, 200)
+  const deleteVideoPayload = { ...videoPayload, requestId: "agent_video_delete_0001" }
+  const videoDelete = await callAgentAction("video.delete", deleteVideoPayload, fullToken.token)
+  assert.equal(videoDelete.status, 200)
+  assert.equal((await callAgentAction("video.delete", deleteVideoPayload, fullToken.token)).status, 200, "Deletion replay must succeed")
 
   await revokeAgentToken({ ownerUserId: user.id, tokenId: created.record.id })
   await revokeAgentToken({ ownerUserId: user.id, tokenId: fullToken.record.id })

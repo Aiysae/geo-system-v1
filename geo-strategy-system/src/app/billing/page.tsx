@@ -1,6 +1,7 @@
 import Link from "next/link"
 import { redirect } from "next/navigation"
-import { ArrowLeft, ArrowUpRight, CreditCard, Crown, ReceiptText, Sparkles } from "lucide-react"
+import { ArrowLeft, ArrowUpRight, CreditCard, Crown, Sparkles } from "lucide-react"
+import { ModuleIcon } from "@/components/ui/module-icon"
 import { getCurrentUser } from "@/lib/auth"
 import {
   mergeBillingRechargeRecords,
@@ -130,10 +131,10 @@ export default async function BillingPage() {
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-4 md:px-8">
           <div className="flex min-w-0 items-center gap-3">
             <span className="geo-utility-header-icon flex h-10 w-10 items-center justify-center rounded-xl shadow-sm">
-              <ReceiptText className="h-5 w-5 text-white" />
+              <ModuleIcon module="quota" className="h-5 w-5 text-white" />
             </span>
             <div className="min-w-0">
-              <div className="geo-utility-header-title text-sm font-bold tracking-wide">账单与积分记录</div>
+              <div className="geo-utility-header-title geo-brand-title text-sm font-bold tracking-wide">账单与积分记录</div>
               <div className="geo-utility-header-subtitle mt-0.5 truncate text-[11px]">{user.email}</div>
             </div>
           </div>

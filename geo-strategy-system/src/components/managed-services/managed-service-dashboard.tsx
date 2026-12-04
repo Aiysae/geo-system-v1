@@ -68,13 +68,13 @@ export function ManagedServiceDashboard({ initialOrder }: { initialOrder: Manage
       <header className="border-b border-[#CFE4FA] bg-white">
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6">
           <Link href="/account?tab=services" className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-[#0958D9]"><ArrowLeft className="h-4 w-4" />返回我的主页</Link>
-          <Image src="/brand/shitu-lockup-transparent-v2.png" alt="势途 GEO" width={140} height={42} className="h-8 w-auto object-contain" />
+          <Image src="/brand/shitu-lockup-transparent-v2.png" unoptimized alt="势途 GEO" width={140} height={42} className="h-8 w-auto object-contain" />
         </div>
       </header>
       <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6">
         <section className="overflow-hidden rounded-lg bg-[linear-gradient(115deg,#001D66,#0958D9_55%,#00B8D9)] p-5 text-white shadow-lg sm:p-7">
           <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
-            <div><p className="text-[10px] font-semibold text-cyan-100">专业 GEO 全链路运营</p><h1 className="mt-2 text-xl font-bold sm:text-2xl">{order.intake?.projectName || order.planName}</h1><p className="mt-1 text-xs text-blue-100">服务单号 {order.id}</p></div>
+            <div><p className="text-[10px] font-semibold text-cyan-100">专业 GEO 全链路运营</p><h1 className="geo-display-title mt-2 text-xl font-bold sm:text-2xl">{order.intake?.projectName || order.planName}</h1><p className="mt-1 text-xs text-blue-100">服务单号 {order.id}</p></div>
             <span className="inline-flex w-fit items-center gap-1.5 rounded-lg bg-white/12 px-3 py-2 text-xs font-semibold ring-1 ring-white/25"><ShieldCheck className="h-4 w-4" />{STATUS_LABEL[order.status]}</span>
           </div>
         </section>

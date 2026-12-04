@@ -5,7 +5,7 @@ import { getCurrentUser } from "@/lib/auth"
 const SITE_URL = "https://shitugeo.top"
 
 export const metadata: Metadata = {
-  title: "势途 GEO | GEO 全链路操作工具",
+  title: "势途数字科技服务平台",
   description: "势途 GEO 是面向主流大模型的 GEO 全链路操作工具，提供品牌可见度检测、联网盲测、竞品情报、难度测评、关键词策略与文章生成。",
   alternates: {
     canonical: `${SITE_URL}/`,
@@ -67,7 +67,8 @@ const structuredData = {
       "@type": "WebSite",
       "@id": `${SITE_URL}/#website`,
       url: `${SITE_URL}/`,
-      name: "势途 GEO",
+      name: "势途数字科技服务平台",
+      alternateName: "势途 GEO",
       description: "面向主流大模型的 GEO 全链路操作工具。",
       inLanguage: "zh-CN",
       publisher: { "@id": `${SITE_URL}/#organization` },
@@ -99,7 +100,7 @@ const structuredData = {
       "@type": "WebPage",
       "@id": `${SITE_URL}/#webpage`,
       url: `${SITE_URL}/`,
-      name: "势途 GEO | GEO 全链路操作工具",
+      name: "势途数字科技服务平台",
       description: "势途 GEO 官网与平台入口，展示六大 GEO 核心能力。",
       inLanguage: "zh-CN",
       isPartOf: { "@id": `${SITE_URL}/#website` },

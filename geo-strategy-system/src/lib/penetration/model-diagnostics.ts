@@ -1,4 +1,5 @@
 import { isPenetrationExtractionUsable } from "@/lib/penetration/entity-extraction"
+import { summarizeRecommendations } from "@/lib/penetration/recommendation-summary"
 import type { ModelKey, PenetrationModelStats, PenetrationResult } from "@/types"
 
 export type { PenetrationModelStats }
@@ -53,6 +54,11 @@ export function buildPenetrationModelStats(result: PenetrationResult): Penetrati
     }
     return {
       model: rate.model,
+      ...(result.aggregated.recommendation ? {
+        recommendation: summarizeRecommendations(
+          result.aggregated.recommendation.samples.filter(sample => sample.model === rate.model),
+        ),
+      } : {}),
       answers: items.length,
       ourMentions: rate.mentions,
       ourRate: rate.rate,

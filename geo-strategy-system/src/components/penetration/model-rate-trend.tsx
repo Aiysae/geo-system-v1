@@ -12,8 +12,9 @@ import {
   CartesianGrid,
   LabelList,
 } from "recharts"
+import { MODEL_BRANDS } from "@/lib/model-identity"
 import { MODEL_LABELS } from "@/lib/model-labels"
-import type { PerModelRate } from "@/types"
+import type { ModelKey, PerModelRate } from "@/types"
 
 interface Props {
   perModelRate: PerModelRate[]
@@ -23,6 +24,18 @@ interface Props {
 
 const COLORS = ["#1677FF", "#13C2C2", "#2F54EB", "#6C5CE7", "#16C79A", "#FF5B6E"]
 
+const shortNames: Record<ModelKey, string> = { doubao: "豆包", deepseek: "DeepSeek", qwen: "千问", kimi: "Kimi", ernie: "文心", hunyuan: "元宝", zhipu: "智谱" }
+
+function ModelTick({ x = 0, y = 0, payload }: { x?: number; y?: number; payload?: { value: ModelKey } }) {
+  const key = payload?.value
+  if (!key || !MODEL_BRANDS[key]) return null
+  return <g transform={`translate(${x},${y})`}>
+    <title>{MODEL_LABELS[key]}</title>
+    <image href={MODEL_BRANDS[key].logo} x={-10} y={2} width={20} height={20} />
+    <text y={36} textAnchor="middle" fontSize={11} fill="#334155">{shortNames[key]}</text>
+  </g>
+}
+
 export default function ModelRateTrend({ perModelRate, overallRate, compact = false }: Props) {
   const validRates = perModelRate.filter(item => item.total > 0)
 
@@ -31,7 +44,7 @@ export default function ModelRateTrend({ perModelRate, overallRate, compact = fa
   }
 
   const data = validRates.map((r, i) => ({
-    model: MODEL_LABELS[r.model],
+    model: r.model,
     rate: Math.round(r.rate * 1000) / 10,
     mentions: r.mentions,
     total: r.total,
@@ -59,7 +72,9 @@ export default function ModelRateTrend({ perModelRate, overallRate, compact = fa
           <CartesianGrid strokeDasharray="3 6" stroke="#e2e8f0" vertical={false} />
           <XAxis
             dataKey="model"
-            tick={{ fontSize: compact ? 11 : 12, fill: "#475569" }}
+            tick={<ModelTick />}
+            interval={0}
+            height={45}
             axisLine={false}
             tickLine={false}
           />
@@ -71,6 +86,7 @@ export default function ModelRateTrend({ perModelRate, overallRate, compact = fa
             domain={[0, (dataMax: number) => Math.max(20, Math.ceil(dataMax / 10) * 10 + 10)]}
           />
           <Tooltip
+            labelFormatter={key => MODEL_LABELS[key as ModelKey] || String(key)}
             cursor={{ fill: "rgba(22,119,255,0.06)" }}
             contentStyle={{
               border: "1px solid #e2e8f0",
@@ -81,16 +97,16 @@ export default function ModelRateTrend({ perModelRate, overallRate, compact = fa
             }}
             formatter={(value, name, item) => {
               const payload = (item as { payload?: { mentions?: number; total?: number } } | undefined)?.payload
-              if (name === "渗透率") {
+              if (name === "提及率") {
                 return [
                   `${value}%  (${payload?.mentions ?? 0}/${payload?.total ?? 0})`,
-                  "我方命中率",
+                  "我方提及率",
                 ]
               }
               return [`${value}%`, "整体均值"]
             }}
           />
-          <Bar dataKey="rate" name="渗透率" radius={[8, 8, 0, 0]} barSize={compact ? 32 : 42}>
+          <Bar dataKey="rate" name="提及率" radius={[8, 8, 0, 0]} barSize={compact ? 32 : 42}>
             {data.map((d, i) => (
               <Cell key={i} fill={`url(#barGrad${i % COLORS.length})`} />
             ))}

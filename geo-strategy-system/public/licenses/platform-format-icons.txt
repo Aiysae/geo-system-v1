@@ -1,0 +1,6 @@
+Instagram.svg (Reels format) and TikTok.svg
+Source: Simple Icons v14.0.0, original SVG files:
+https://github.com/simple-icons/simple-icons/blob/14.0.0/icons/instagram.svg
+https://github.com/simple-icons/simple-icons/blob/14.0.0/icons/tiktok.svg
+Project licence: CC0 1.0, https://github.com/simple-icons/simple-icons/blob/14.0.0/LICENSE.md
+Brand names and marks identify the corresponding products.

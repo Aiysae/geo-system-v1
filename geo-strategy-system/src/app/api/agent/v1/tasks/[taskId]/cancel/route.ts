@@ -2,6 +2,7 @@ import { AgentApiError, agentError, agentSuccess, assertAgentClientGrant, requir
 import { agentTaskScope, hasAgentScope } from "@/lib/agent/scopes"
 import { cancelTaskCenterTask } from "@/lib/task-center/cancel"
 import { getTaskCenterCancellationTarget, getTaskCenterTask } from "@/lib/task-center/store"
+import { authorizeAgentWorkflowTask } from "@/lib/agent/workflow-actions"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -27,6 +28,7 @@ export async function POST(
     if (!hasAgentScope(auth.token.scopes, scope)) {
       throw new AgentApiError({ code: "AGENT_SCOPE_DENIED", message: `Agent 密钥缺少 ${scope} 权限`, status: 403 })
     }
+    await authorizeAgentWorkflowTask(auth, target, "cancel")
     const result = await cancelTaskCenterTask(taskId, auth.userId)
     return agentSuccess(result, auth.traceId)
   } catch (error) {

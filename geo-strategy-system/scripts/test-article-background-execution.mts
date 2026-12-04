@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { gzipSync } from "node:zlib"
+import { gunzipSync, gzipSync } from "node:zlib"
 import { NextRequest } from "next/server"
 
 const dir = mkdtempSync(join(tmpdir(), "geo-article-background-"))
@@ -47,6 +47,7 @@ const good = "# 企业内容服务怎么选择？\n\n" + paragraph + "\n\n" +
   ["结论与适用范围", "判断依据和风险核验", "执行方法与步骤清单", "适用边界和注意事项"]
     .map(title => "## " + title + "\n\n" + paragraph.repeat(7)).join("\n\n")
 const stages: string[] = []
+let lastDraftPrompt = ""
 let shortDraft = false
 let emptyDraft = false
 let internalRequests = 0
@@ -87,6 +88,7 @@ try {
     }
     const stage = body.model === "qwen-plus" ? "judge"
       : system.includes("质量校对器") ? "repair" : "draft"
+    if (stage === "draft") lastDraftPrompt = body.messages.find((message: { role: string }) => message.role === "user")?.content || ""
     stages.push(stage)
     await onStage(stage, init?.signal)
     if (stage === "judge") return completion(JSON.stringify({
@@ -95,6 +97,24 @@ try {
     }))
     return completion(stage === "draft" && emptyDraft ? ""
       : stage === "draft" && shortDraft ? "# 企业内容服务怎么选择？\n示例主体甲的待复核草稿。" : good)
+  }
+
+  const persona = { id: "persona_procurement", name: "连锁门店采购", context: "门店换季盘点",
+    needs: "减少重复对账", criteria: "逐批核验记录", source: "内部访谈底稿", status: "confirmed", avatar: "procurement" }
+  for (const routingVersion of [undefined, "method-v1"]) {
+    const stopped = new AbortController()
+    onStage = async stage => { if (stage === "draft") stopped.abort() }
+    const request = new NextRequest("http://localhost/api/article-generation", {
+      method: "POST", signal: stopped.signal,
+      headers: { "Content-Type": "application/json", ...createInternalApiHeaders("background-job", "background-cost-test") },
+      body: JSON.stringify({ ...payload, audience: `${persona.name}\n决策依据：${persona.criteria}`, knowledgeBase: { audiences: ["无关读者乙"] },
+        audiencePersonaId: persona.id, methodology: { routingVersion } }),
+    })
+    const response = await POST(request)
+    assert.equal(response.status, 499, await response.text())
+    assert.match(lastDraftPrompt, /连锁门店采购/)
+    assert.match(lastDraftPrompt, /逐批核验记录/)
+    assert.doesNotMatch(lastDraftPrompt, /无关读者|内部访谈底稿/)
   }
 
   // An aborted stage must not become a fallback that starts more paid work.
@@ -353,6 +373,39 @@ try {
   await assert.rejects(prepareArticleModelSelection("doubao", "doubao-unopened-model"), /允许型号|权限/)
   const { createBackgroundJob, createBackgroundJobsBatch } = await import("../src/lib/background-jobs")
   const { createArticleBatch } = await import("../src/lib/article-batches/manager")
+  const { createWorkspaceClient } = await import("../src/lib/workspace-store")
+  const personaClientId = "reader-snapshot-test"
+  await createWorkspaceClient("background-cost-test", { id: personaClientId, name: "素材测试", knowledgeBase: {
+    audiences: ["无关受众"], audiencePersonas: [persona, { ...persona, id: "pending", status: "draft" }],
+  } })
+  async function submitForReader(id: string) {
+    return createBackgroundJob({
+      kind: "articleGeneration", clientId: personaClientId, ownerUserId: "background-cost-test",
+      requestId: `reader-snapshot-request-${id}`,
+      payload: { ...payload, audiencePersonaId: id, audience: "客户端改写的读者",
+        knowledgeBase: { audiencePersonas: [{ ...persona, id, name: "客户端改写的画像" }] } },
+    })
+  }
+  const balanceBeforeReader = await kv.get("user_credits:background-cost-test")
+  const pending = await submitForReader("pending")
+  assert.equal(pending.ok, false)
+  if (!pending.ok) assert.equal(pending.response.status, 400)
+  assert.equal(await kv.get("user_credits:background-cost-test"), balanceBeforeReader)
+  const accepted = await submitForReader(persona.id)
+  if (!accepted.ok) assert.fail(await accepted.response.text())
+  const stored = await kv.get<{ payloadGzip: string }>(`geo:background-jobs:${accepted.job.id}`)
+  assert(stored)
+  const lockedInput = JSON.parse(gunzipSync(Buffer.from(stored.payloadGzip, "base64")).toString())
+  assert.equal(lockedInput.audiencePersonaId, persona.id)
+  assert.match(lockedInput.audience, /连锁门店采购/)
+  assert.doesNotMatch(JSON.stringify(lockedInput), /无关受众|内部访谈底稿|客户端改写|audiencePersonas/)
+  await runBackgroundJobFromWorker(accepted.job.id)
+  let finished = await getBackgroundJob(accepted.job.id, "background-cost-test")
+  for (let attempt = 0; attempt < 200 && finished && ["queued", "running"].includes(finished.status); attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 25))
+    finished = await getBackgroundJob(accepted.job.id, "background-cost-test")
+  }
+  assert.equal(finished?.status, "succeeded", JSON.stringify(finished))
   const badPayload = { ...payload, model: "doubao-unopened-model" }
   const balanceBeforeInvalid = await kv.get("user_credits:background-cost-test")
   const invalid = await createBackgroundJob({

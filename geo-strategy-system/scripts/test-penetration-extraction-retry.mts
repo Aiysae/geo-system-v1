@@ -1,3 +1,4 @@
+import { seedPenetrationSearchAccount } from "./fixtures/penetration-search-account.mjs"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
@@ -20,6 +21,7 @@ process.env.PENETRATION_SCHEDULER_V2 = "true"
 process.env.PORT = "3000"
 
 const originalFetch = globalThis.fetch
+const seenByJudge = new Set<string>()
 const runId = "penetration_extraction_retry_123456"
 const questions = Array.from({ length: 3 }, (_, index) => `补识别测试问题 ${index + 1}`)
 const judgedSampleIds: string[][] = []
@@ -62,13 +64,14 @@ globalThis.fetch = async (_input, init) => {
   if (body.pipelineStage === "judge") {
     const items = Object.values(body.sampledByModel || {}).flat()
     judgedSampleIds.push(items.map(entry => entry.sampleId || ""))
-    const firstPass = judgedSampleIds.length === 1
+    const failed = new Set(items.filter(x=>x.sampleId?.endsWith("_2")&&!seenByJudge.has(x.sampleId)).map(x=>x.sampleId))
+    for(const item of items)if(item.sampleId)seenByJudge.add(item.sampleId)
     const byModel = Object.fromEntries(Object.entries(body.sampledByModel || {}).map(([model, entries]) => [
       model,
       entries.map(entry => ({
         ...entry,
-        mentionedBrands: firstPass && entry.sampleId?.endsWith("_2") ? [] : ["读到的品牌"],
-        extraction: firstPass && entry.sampleId?.endsWith("_2")
+        mentionedBrands: failed.has(entry.sampleId) ? [] : ["读到的品牌"],
+        extraction: failed.has(entry.sampleId)
           ? { status: "failed", attempts: 3, version: 2, error: "裁判超时" }
           : { status: "succeeded", attempts: 1, version: 2 },
       })),
@@ -104,6 +107,7 @@ async function waitForTerminal(): Promise<PenetrationJobRecord> {
 }
 
 try {
+  await seedPenetrationSearchAccount("admin-test")
   for (let index = 1; index <= 2; index++) {
     const credential = await saveAiCredential({
       vendor: "qwen",
@@ -163,7 +167,10 @@ try {
   assert.equal(items.length, 3)
   assert.ok(items.every(entry => entry.extraction?.status === "succeeded"), "the closing pass reads the answer the judge missed")
   assert.deepEqual(items.find(entry => entry.sampleId?.endsWith("_2"))?.mentionedBrands, ["读到的品牌"])
-  assert.deepEqual(judgedSampleIds.at(-1), [`${runId}_qwen_2`], "only the unread answer goes back to the judge")
+  const rejudged=judgedSampleIds.filter(ids=>ids.includes(`${runId}_qwen_2`))
+  assert.equal(rejudged.length,2)
+  assert.deepEqual(rejudged.at(-1), [`${runId}_qwen_2`], "only the unread answer goes back to the judge")
+  assert.equal(judgedSampleIds.flat().length,4,"successful answers are not rejudged")
 
   // Merging re-read answers replaces only those the judge now read.
   const base = terminal.result!

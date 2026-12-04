@@ -1,6 +1,7 @@
 "use client"
 
 import { useState } from "react"
+import { useRouter } from "next/navigation"
 import { Loader2, Send } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { apiFetch, readApiJson } from "@/lib/api-fetch"
@@ -42,6 +43,7 @@ export default function ArticleDistributionButton({
   className?: string
   compact?: boolean
 }) {
+  const router = useRouter()
   const [importing, setImporting] = useState(false)
   const [error, setError] = useState("")
 
@@ -51,8 +53,10 @@ export default function ArticleDistributionButton({
     setError("")
     const articleIds = new Set<string>()
     try {
-      const teamId = new URL(window.location.href).searchParams.get("teamId") || undefined
-      for (const item of Array.isArray(request) ? request : [request]) {
+      const currentParams = new URL(window.location.href).searchParams
+      const teamId = currentParams.get("teamId") || undefined
+      const requests = Array.isArray(request) ? request : [request]
+      for (const item of requests) {
         const response = await apiFetch("/api/local-publishing/import", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -63,11 +67,15 @@ export default function ArticleDistributionButton({
         for (const id of data.articleIds || []) articleIds.add(id)
       }
       if (articleIds.size === 0) throw new Error("没有可导入的文章正文")
-      // The distribution console is its own page; a full navigation also keeps this
-      // button usable where no App Router is mounted.
-      window.location.assign(articleIds.size === 1
-        ? `/publishing?article=${encodeURIComponent([...articleIds][0])}`
-        : "/publishing?tab=articles")
+      // Preserve pending workspace saves while moving to the distribution console.
+      const destination = new URLSearchParams()
+      if (articleIds.size === 1) destination.set("article", [...articleIds][0])
+      else destination.set("tab", "articles")
+      const brands = new Set(requests.flatMap(item => "clientId" in item ? [item.clientId] : []))
+      const clientId = brands.size === 1 ? [...brands][0] : brands.size === 0 ? currentParams.get("clientId") : null
+      if (clientId) destination.set("clientId", clientId)
+      if (teamId && clientId) destination.set("teamId", teamId)
+      router.push(`/publishing?${destination}`)
     } catch (failure) {
       const message = toUserFacingError(failure, { fallback: "稿件导入失败，请稍后重试。", subject: "导入分发台" })
       setError(articleIds.size > 0 ? `已保存 ${articleIds.size} 篇稿件，可在分发台查看；${message}` : message)

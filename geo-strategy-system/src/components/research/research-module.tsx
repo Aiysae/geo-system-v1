@@ -1,6 +1,7 @@
 "use client"
 
 import ResultGuide from "@/components/reports/result-guide"
+import { ModuleBadge } from "@/components/ui/module-icon"
 
 import { useMemo, useState } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -18,7 +19,6 @@ import { toUserFacingError } from "@/lib/user-facing-errors"
 import type { BackgroundJobKind, BackgroundJobRef, Client, CompetitorCompareResult, CompetitorCompareSourceMode, CompetitorComparison, ResearchEvidenceReference, ResearchEvidenceSource, ResearchManualInput, ResearchMode, ResearchResult, ResearchSourceMode } from "@/types"
 import {
   BarChart3,
-  Brain,
   CheckCircle2,
   ExternalLink,
   FlaskConical,
@@ -307,17 +307,15 @@ export default function ResearchModule({ client, onChangeClient }: Props) {
     <Card>
       <CardHeader className="pb-4">
         <CardTitle className="flex items-center gap-3 text-sm text-slate-800 sm:text-base">
-          <span className="geo-module-icon">
-            <Brain className="h-5 w-5 text-white" />
-          </span>
+          <ModuleBadge module="research" />
           <span className="geo-module-title min-w-0">
             {isPerson ? "个人 IP 与同行调研" : "品牌与竞品调研"}
           </span>
         </CardTitle>
       </CardHeader>
       <CardContent>
-        <ResultGuide
-          title="调研结果导读"
+        {(research || compare) && <ResultGuide
+          title="调研结论"
           status={researchLoading || compareLoading ? "调研进行中" : research || compare ? "已有调研结果" : "待生成调研"}
           summary={research?.executiveSummary || (compare ? "竞品对比已生成，可结合双方优劣势和内容建议确定优化方向。" : "这里帮助你了解品牌或个人 IP 如何被理解、有哪些证据缺口，以及与同行相比可以优先改善什么。")}
           facts={research ? [
@@ -326,8 +324,8 @@ export default function ResearchModule({ client, onChangeClient }: Props) {
             { label: "行动建议", value: `${research.recommendations.length} 项` },
           ] : []}
           note={researchLoading || compareLoading ? "新任务完成前，已有内容仍为上一次结果。" : "调研是基于当前资料的分析。先核对下方来源与证据，再决定执行动作。"}
-          nextSteps={research?.recommendations.length ? research.recommendations.slice(0, 3) : compare ? ["查看下方竞品对比中的内容行动建议，确认适合本项目的方向。", "补充可核验的事实与案例，再交由项目负责人落实。"] : ["由项目负责人确认调研对象与资料来源。", "生成调研后，先读结论，再核对证据缺口与行动建议。"]}
-        />
+          nextSteps={research?.recommendations.length ? research.recommendations.slice(0, 3) : compare ? ["查看下方竞品对比中的内容行动建议，确认适合本项目的方向。", "补充可核验的事实与案例，再安排落实。"] : ["确认调研对象与资料来源。", "生成调研后，先读结论，再核对证据缺口与行动建议。"]}
+        />}
         <div className="mt-6 grid min-w-0 gap-6 2xl:grid-cols-2">
           <section className="geo-panel p-4">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-3">

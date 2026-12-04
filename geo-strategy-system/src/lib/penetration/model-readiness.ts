@@ -3,9 +3,12 @@ import {
   hasAdapterCredentialPoolCandidate,
 } from "@/lib/ai-credential-adapter"
 import { listAiCredentialAccountIssues } from "@/lib/ai-credential-account-issues"
+import { getAiCredentialPoolAvailability } from "@/lib/ai-credential-router"
 import { listAiCredentialRouteHealth } from "@/lib/ai-credential-route-health"
 import { listAiCredentialsPublic } from "@/lib/ai-credential-store"
+import { getAiProviderRuntimeSetting } from "@/lib/ai-settings"
 import { MODEL_LABELS } from "@/lib/model-labels"
+import { isDeepSeekQuestionSearchModel } from "@/lib/penetration/search-route"
 import type { ModelKey } from "@/types"
 import type {
   AiCredentialFailureClass,
@@ -53,10 +56,18 @@ const STRICT_ARGS = {
 export async function getPenetrationModelReadinessDetail(
   model: ModelKey,
 ): Promise<PenetrationModelReadinessDetail> {
+  const deepseekQuestionSearch = isDeepSeekQuestionSearchModel(model)
   const [readiness, capacity, issues, credentials] = await Promise.all([
     getPenetrationModelReadiness(model),
     getAdapterCredentialPoolCapacity(model, "penetration", STRICT_ARGS).catch(() => null),
-    listAiCredentialAccountIssues([model]).catch(() => []),
+    listAiCredentialAccountIssues(
+      deepseekQuestionSearch ? [model, "deepseek"] : [model],
+      deepseekQuestionSearch
+        ? route => route.failureScope === "credential"
+          || route.failureScope === "model"
+          || (route.module === "penetration" && route.capabilityProfile === "chat")
+        : undefined,
+    ).catch(() => []),
     listAiCredentialsPublic().catch(() => []),
   ])
   const total = credentials.filter(credential => credential.enabled && credential.vendor === model).length
@@ -68,7 +79,9 @@ export async function getPenetrationModelReadinessDetail(
     : 0
   const warnings: string[] = []
   if (issues.length > 0) {
-    const reasons = Array.from(new Set(issues.map(issue => issue.reason))).join("、")
+    const reasons = Array.from(new Set(issues.map(issue => (
+      issue.vendor === model ? issue.reason : `DeepSeek 搜索${issue.reason}`
+    )))).join("、")
     warnings.push(
       readiness.ready
         ? `${issues.length} 个账号${reasons}，检测会自动绕开，速度会慢一些`
@@ -78,7 +91,7 @@ export async function getPenetrationModelReadinessDetail(
   return {
     ...readiness,
     concurrency,
-    accounts: { usable: Math.max(0, total - issues.length), total },
+    accounts: { usable: Math.max(0, total - issues.filter(issue => issue.vendor === model).length), total },
     warnings,
     secondsPerAnswer: SECONDS_PER_ANSWER[model],
   }
@@ -86,7 +99,7 @@ export async function getPenetrationModelReadinessDetail(
 
 // Vendors whose question detection runs on their own official web search and
 // therefore needs an account verified for it.
-const NATIVE_WEB_VENDORS = new Set<ModelKey>(["doubao", "qwen", "ernie", "hunyuan", "zhipu"])
+const NATIVE_WEB_VENDORS = new Set<ModelKey>(["ernie", "hunyuan", "zhipu"])
 
 const ACTION_REASONS: Partial<Record<AiCredentialFailureClass, string>> = {
   billing: "账号欠费或免费额度已用完（如未开通后付费），请在厂商控制台充值或开通后，到后台模型账号点击复检",
@@ -189,7 +202,47 @@ export async function getPenetrationModelReadiness(
   }
 
   try {
-    // DeepSeek borrows a Baidu or Kimi search account; Kimi searches with its own.
+    if (isDeepSeekQuestionSearchModel(model)) {
+      const [generation, search] = await Promise.all([
+        getAiCredentialPoolAvailability({
+          vendor: model, module: "penetration", requiredCapabilities: ["chat"],
+        }),
+        getAiCredentialPoolAvailability({
+          vendor: "deepseek", module: "penetration", requiredCapabilities: ["chat"], rateUnits: 0,
+        }),
+      ])
+      if (generation.state === "available" && search.state === "available") return { model, ready: true }
+      return {
+        model,
+        ready: false,
+        reason: generation.state !== "available"
+          ? `${MODEL_LABELS[model]}生成账号：${generation.message || "暂无已启用且通过聊天验证的账号"}`
+          : `DeepSeek 搜索账号：${search.message || "暂无已启用且通过验证的账号"}`,
+      }
+    }
+    const ernieConfig = model === "ernie" ? await getAiProviderRuntimeSetting("ernie") : undefined
+    if (ernieConfig?.extra.penetrationSearchProvider === "moonshot"
+      || ernieConfig?.extra.penetrationSearchProvider === "deepseek") {
+      const deepseekSearch = ernieConfig.extra.penetrationSearchProvider === "deepseek"
+      const [generation, search] = await Promise.all([
+        getAiCredentialPoolAvailability({
+          vendor: "ernie", module: "penetration", model: ernieConfig.model,
+          requiredCapabilities: ["chat"],
+        }),
+        getAiCredentialPoolAvailability({
+          vendor: deepseekSearch ? "deepseek" : "kimi", module: "penetration", requiredCapabilities: ["chat"], rateUnits: 0,
+        }),
+      ])
+      if (generation.state === "available" && search.state === "available") return { model, ready: true }
+      return {
+        model,
+        ready: false,
+        reason: generation.state !== "available"
+          ? `文心一言生成账号：${generation.message || "当前型号暂无已启用且通过验证的账号"}`
+          : `${deepseekSearch ? "DeepSeek" : "Kimi / Moonshot"} 搜索账号：${search.message || "暂无已启用且通过验证的账号"}`,
+      }
+    }
+    // Keep the existing diagnosis for DeepSeek's own detection route.
     const dependencyVendors = model === "deepseek"
       ? new Set<string>([model, "ernie", "kimi"])
       : new Set<string>([model])
@@ -197,7 +250,7 @@ export async function getPenetrationModelReadiness(
       credential => credential.enabled && dependencyVendors.has(credential.vendor),
     )
     const routes = await listAiCredentialRouteHealth(credentials.map(credential => credential.id))
-    if (model === "kimi" || model === "deepseek") {
+    if (model === "deepseek") {
       const own = credentials.filter(credential => credential.vendor === model)
       if (own.length === 0) return { model, ready: false, reason: `后台没有已启用的${MODEL_LABELS[model]}账号` }
       if (model === "deepseek" && !credentials.some(credential => credential.vendor !== "deepseek")) {

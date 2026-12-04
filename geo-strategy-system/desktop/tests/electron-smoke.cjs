@@ -1,5 +1,7 @@
 const assert = require("node:assert/strict")
 const path = require("node:path")
+const fs = require("node:fs")
+const os = require("node:os")
 const { pathToFileURL } = require("node:url")
 const { _electron: electron } = require("playwright")
 
@@ -17,8 +19,9 @@ async function waitForWindow(electronApp, title) {
 async function main() {
   const desktopRoot = path.resolve(__dirname, "..")
   const fixtureUrl = pathToFileURL(path.join(__dirname, "fixtures", "app.html")).toString()
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "shitu-electron-smoke-"))
   const electronApp = await electron.launch({
-    args: [desktopRoot],
+    args: [`--user-data-dir=${profile}`, desktopRoot],
     cwd: desktopRoot,
     env: {
       ...process.env,
@@ -36,6 +39,8 @@ async function main() {
     }))
     assert.equal(runtime.isDesktop, true)
     assert.equal(runtime.info.name, "势途 GEO")
+    assert.equal(runtime.info.version, require("../package.json").version)
+    assert.equal(await page.evaluate(() => window.shituDesktop.openOfficialAuthorization("https://example.invalid")), false)
     assert.equal(runtime.info.networkMode, "system")
 
     await page.evaluate(() => window.shituDesktop.openDesktopCenter("network"))
@@ -48,8 +53,14 @@ async function main() {
     assert.equal(diagnostics.service.ok, true)
     assert.equal(diagnostics.dns.ok, true)
     assert.equal(diagnostics.proxy.value, "DIRECT")
+    await center.locator("[data-tab=updates]").click()
+    await center.locator("#check-updates").click()
+    await center.waitForFunction(() => document.querySelector("#update-title")?.textContent === "当前为开发版")
+    assert.equal(await center.locator("#later-update").isVisible(), false)
+    assert.equal(await center.locator("#manual-update").isVisible(), false)
+    console.log("Electron fixture: isolated profile; trusted bridge rejects unapproved URL; updates tab and development mode passed.")
   } finally {
-    await electronApp.close()
+    try { await electronApp.close() } finally { fs.rmSync(profile, { recursive:true, force:true }) }
   }
 }
 

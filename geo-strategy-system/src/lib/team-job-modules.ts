@@ -11,8 +11,11 @@ const BACKGROUND_JOB_MODULE = {
   knowledgeImport: "keyword",
   keywordAdvantages: "keyword",
   keywordStrategy: "keyword",
+  keywordTitles: "keyword",
   keywordWebsitePrompt: "keyword",
   videoProduction: "article",
+  imageTextGeneration: "article",
+  imageTextImage: "article",
 } satisfies Record<BackgroundJobKind, TeamModuleKey>
 
 export function moduleForBackgroundJob(kind: BackgroundJobKind): TeamModuleKey {

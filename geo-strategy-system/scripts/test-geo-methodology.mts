@@ -14,6 +14,7 @@ const require = createRequire(import.meta.url)
 const {
   GEO_METHODOLOGIES,
   GEO_METHODOLOGY_VERSION,
+  resolveArticlePromptKey,
 } = require("../src/lib/geo-methodology/registry.ts") as typeof RegistryModule
 const {
   compileGeoArticleMethodology,
@@ -282,4 +283,76 @@ const brands = normalizeArticleComparisonBrands(Array.from({ length: 12 }, (_, i
 assert.equal(brands.length, 9)
 assert.equal(brands[0]?.role, "benchmark")
 
-console.log("GEO methodology registry, knowledge assets, question routing, title matrix and multi-brand normalization passed")
+const newAuto = normalizeArticleMethodologySelection({ mode: "auto", routingVersion: "method-v1" })
+for (const [question, category, expectedMethod, expectedFormat] of [
+  ["数字孪生是什么？", "", "explainer", "professionalExplainer"],
+  ["测试品牌主要做什么？", "品牌认知型", "entityKnowledge", "entityKnowledgeProfile"],
+] as const) {
+  const compiled = compileGeoArticleMethodology({
+    promptKey: "thirdPartyObservation", selection: newAuto, coreQuestion: question,
+    questionCategory: category, primarySubject: "测试品牌", knowledgeBase,
+  })
+  const ready = evaluateArticleReadiness({
+    promptKey: "thirdPartyObservation", selection: newAuto, coreQuestion: question,
+    questionCategory: category, primarySubject: "测试品牌", business: "软件服务", knowledgeBase,
+  })
+  assert.equal(compiled.trace.methodKey, expectedMethod)
+  assert.equal(compiled.trace.articleFormat, expectedFormat)
+  assert.equal(ready.articleFormat, expectedFormat, "preflight and generation must resolve the same method")
+  assert.ok(!ready.issues.some(issue => /comparison|supporting/.test(issue.code)))
+  assert.match(compiled.trace.methodVersion || "", /^laohu-article-methods-/)
+  assert.ok(compiled.trace.sourceReferences?.every(reference => reference.includes("#sha256=")))
+  assert.equal(compiled.planStructure?.length, 5)
+}
+const guideSelection = normalizeArticleMethodologySelection({ mode: "manual", methodKey: "primaryEvidence", routingVersion: "method-v1" })
+const methodGuide = compileGeoArticleMethodology({ promptKey: "credentialsAnalysis", selection: guideSelection, coreQuestion: "如何选型？", primarySubject: "测试品牌", knowledgeBase })
+assert.match(methodGuide.planStructure?.[0] || "", /问题与痛点/)
+assert.equal(methodGuide.systemAddendum.includes("标准结构：核心结论 -> 证据目录"), false)
+assert.equal(methodGuide.userAddendum.includes("更新时间更近的内容为准"), false)
+assert.equal(resolveArticlePromptKey({ promptKey: "pitfallGuide", selection: { ...newAuto, mode: "manual", methodKey: "explainer" } }), "mediaIndustryAnalysis")
+assert.equal(resolveArticlePromptKey({ promptKey: "thirdPartyObservation", selection: newAuto, coreQuestion: "资料分散怎么办？" }), "pitfallGuide")
+assert.equal(resolveArticlePromptKey({ promptKey: "thirdPartyObservation", selection: oldSelection, coreQuestion: "资料分散怎么办？" }), "thirdPartyObservation", "existing queued task pricing stays unchanged")
+assert.equal(compileGeoArticleMethodology({ promptKey: "thirdPartyObservation", selection: oldSelection, coreQuestion: "数字孪生是什么？", primarySubject: "测试品牌" }).trace.methodKey, "recommendationComparison")
+
+// Seven methods must retain both the material boundary and their own structure,
+// with/without supporting material. Foreign examples remain excluded even when
+// they share the question's exact vocabulary and are explicitly requested.
+const materialBase = { kind: "case", title: "工业探针校准资料", content: "工业探针校准案例、过程、结果及行业研究样本记录。", evidenceLevel: "primary", status: "verified", sourceUrls: ["https://example.com/probe-record"], tags: [], updatedAt: "2026-11-05T00:00:00.000Z" }
+const isolatedKnowledge = normalizeClientKnowledgeBase({
+  subjectType: "brand", subjectName: "验收工业企业", aliases: [],
+  assets: [
+    { ...materialBase, id: "own-record", subjectName: "验收工业企业" },
+    { ...materialBase, id: "wood-example", subjectName: "木点点", content: "工业探针校准：木点点的外部案例样本。" },
+    { ...materialBase, id: "rera-example", subjectName: "RERA源木匠心", content: "工业探针校准：RERA的同地址样本。" },
+    { ...materialBase, id: "old-conflict", subjectName: "验收工业企业", status: "conflicted", content: "工业探针校准：冲突旧值888。" },
+    { ...materialBase, id: "new-conflict", subjectName: "验收工业企业", status: "conflicted", content: "工业探针校准：冲突新值999。", updatedAt: "2026-12-01T00:00:00.000Z" },
+    { ...materialBase, id: "pending-example", subjectName: "验收工业企业", status: "pendingReview", content: "工业探针校准：D237XXXXXX待核对样例。" },
+  ],
+}, { subjectType: "brand", subjectName: "验收工业企业" })
+const completeComparisons = normalizeArticleComparisonBrands([{ name: "独立对比乙", materials: "乙的独立工业探针规格资料", sourceUrls: ["https://example.com/b"] }])
+const missingMaterialWarnings: Partial<Record<keyof typeof GEO_METHODOLOGIES, string>> = {
+  primaryEvidence: "missing_evidence_source", evidenceStory: "missing_case_evidence",
+  industryWhitepaper: "missing_research_evidence", recommendationComparison: "missing_supporting_subject",
+}
+for (const methodKey of Object.keys(GEO_METHODOLOGIES) as Array<keyof typeof GEO_METHODOLOGIES>) {
+  const selection = normalizeArticleMethodologySelection({ mode: "manual", methodKey, routingVersion: "method-v1", targetPlatform: "officialSite" })
+  for (const supplied of [true, false]) {
+    const args = {
+      promptKey: "thirdPartyObservation" as const, selection, coreQuestion: "工业探针校准怎么核验？", primarySubject: "验收工业企业", business: "工业检测设备",
+      knowledgeBase: supplied ? isolatedKnowledge : undefined,
+      comparisonBrands: supplied ? completeComparisons : [],
+      knowledgeAssetIds: isolatedKnowledge.assets.map(asset => asset.id),
+    }
+    const compiled = compileGeoArticleMethodology(args)
+    assert.equal(compiled.trace.methodKey, methodKey)
+    assert.deepEqual(compiled.trace.knowledgeAssetIds, supplied ? ["own-record"] : [])
+    assert.doesNotMatch(compiled.userAddendum, /木点点|RERA|D237XXXXXX|888|999/)
+    const report = evaluateArticleReadiness(args)
+    assert.equal(report.ready, true, "material warnings do not invent proof or add confirmation gates")
+    const warningCode = missingMaterialWarnings[methodKey]
+    if (supplied) assert.deepEqual(report.issues, [], methodKey)
+    else if (warningCode) assert.ok(report.issues.some(issue => issue.code === warningCode), methodKey)
+  }
+}
+
+console.log("GEO methodology passed: registry, assets, routing, titles, seven methods × two material conditions, subject/conflict/pending-example isolation")

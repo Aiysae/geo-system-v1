@@ -25,7 +25,7 @@ export default async function AdminRechargePage() {
           <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-50 ring-1 ring-rose-200 flex items-center justify-center mb-5">
             <ShieldCheck className="h-7 w-7 text-rose-500" />
           </div>
-          <h1 className="text-lg font-bold text-slate-900">无权限访问</h1>
+          <h1 className="geo-display-title text-lg font-bold text-slate-900">无权限访问</h1>
           <p className="text-sm text-slate-500 mt-2 leading-relaxed">
             该页面仅限管理员访问。如认为是配置问题请联系系统管理员。
           </p>
@@ -79,7 +79,7 @@ export default async function AdminRechargePage() {
             <div className="text-[11px] text-slate-400 mb-1.5 tracking-[0.18em] uppercase font-medium">
               待审批
             </div>
-            <h1 className="text-2xl md:text-3xl font-bold tracking-tight bg-gradient-to-r from-slate-900 to-slate-600 bg-clip-text text-transparent">
+            <h1 className="geo-display-title text-2xl md:text-3xl font-bold tracking-tight bg-gradient-to-r from-slate-900 to-slate-600 bg-clip-text text-transparent">
               积分充值申请
             </h1>
           </div>

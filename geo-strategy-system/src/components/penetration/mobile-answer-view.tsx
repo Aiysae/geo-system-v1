@@ -49,6 +49,7 @@ import {
   Wifi,
   X,
 } from "lucide-react"
+import { ModelIdentity } from "@/components/model-identity"
 import { MODEL_LABELS } from "@/lib/model-labels"
 import type { ModelKey, PenetrationByModel, PenetrationItem, PenetrationSource } from "@/types"
 
@@ -842,12 +843,27 @@ function PhoneFrame({
             <div className="border-t border-slate-100 bg-[#FAFAFA] px-4 py-2.5 text-center text-[10px] leading-4 text-slate-400">
               界面还原展示 · 回答原文由势途 GEO
               {item.sampledAt ? ` 于 ${new Date(item.sampledAt).toLocaleString("zh-CN")} ` : " "}
-              通过 {MODEL_LABELS[model]} 联网检测获得
+              通过 <ModelIdentity model={model} label={MODEL_LABELS[model]} /> 联网检测获得
             </div>
           ) : null}
         </div>
       </div>
     </div>
+  )
+}
+
+function DialogNavigationButton({ direction, disabled, onClick }: { direction: "previous" | "next"; disabled: boolean; onClick: () => void }) {
+  const previous = direction === "previous"
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 text-slate-600 disabled:opacity-40"
+      aria-label={previous ? "上一条回答" : "下一条回答"}
+    >
+      {previous ? <ChevronLeft className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+    </button>
   )
 }
 
@@ -1014,24 +1030,8 @@ export default function MobileAnswerDialog({
               {items.length ? `${index + 1} / ${items.length}` : ""}
             </span>
             <span className="flex-1" />
-            <button
-              type="button"
-              onClick={() => setIndex(i => Math.max(0, i - 1))}
-              disabled={index <= 0}
-              className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 text-slate-600 disabled:opacity-40"
-              aria-label="上一条回答"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setIndex(i => Math.min(items.length - 1, i + 1))}
-              disabled={index >= items.length - 1}
-              className="flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 text-slate-600 disabled:opacity-40"
-              aria-label="下一条回答"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
+            <DialogNavigationButton direction="previous" disabled={index <= 0} onClick={() => setIndex(i => Math.max(0, i - 1))} />
+            <DialogNavigationButton direction="next" disabled={index >= items.length - 1} onClick={() => setIndex(i => Math.min(items.length - 1, i + 1))} />
             <button
               type="button"
               onClick={onClose}
@@ -1048,13 +1048,14 @@ export default function MobileAnswerDialog({
                   key={key}
                   type="button"
                   onClick={() => switchModel(key)}
-                  className={`rounded-md px-2 py-1 text-[11px] font-medium transition ${
+                  aria-pressed={key === model}
+                  className={`min-h-11 rounded-md px-2 py-1 text-xs font-medium transition ${
                     key === model
                       ? "bg-[#1677FF] text-white"
                       : "border border-slate-200 bg-white text-slate-600 hover:border-sky-200 hover:text-[#1677FF]"
                   }`}
                 >
-                  {APP_NAMES[SKIN_BY_MODEL[key]]}
+                  <ModelIdentity model={key} label={APP_NAMES[SKIN_BY_MODEL[key]]} />
                 </button>
               ))}
             </div>

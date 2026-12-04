@@ -1,8 +1,7 @@
 "use client"
 
 import { AlertTriangle, Gauge } from "lucide-react"
-import { MODEL_LABELS } from "@/lib/model-labels"
-import ModelAvatar from "@/components/model-avatar"
+import { ModelIdentity } from "@/components/model-identity"
 import type { ModelKey } from "@/types"
 
 export interface PreRunModelStatus {
@@ -44,26 +43,25 @@ export default function PreRunCheck({ models, answersPerModel }: Props) {
   return (
     <div className="rounded-lg border border-slate-200 bg-white p-3">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+        <div className="flex items-center gap-1.5 text-base font-semibold text-slate-800">
           <Gauge className="h-3.5 w-3.5 text-[#1677FF]" />
           检测前体检
         </div>
-        <div className="text-[11px] text-slate-500">
-          预计耗时 <span className="font-semibold text-slate-700">{minutesLabel(slowest.seconds)}</span>
-          {rows.length > 1 ? `（${rows.length} 个模型同时进行，最慢的是${MODEL_LABELS[slowest.model]}）` : ""}
+        <div className="text-sm text-slate-600">
+          预计耗时 <span className="font-semibold text-slate-900">{minutesLabel(slowest.seconds)}</span>
+          {rows.length > 1 && <span className="ml-2 inline-flex items-center gap-1 text-xs">最慢模型 <ModelIdentity model={slowest.model} /></span>}
         </div>
       </div>
       <div className="grid gap-1.5 sm:grid-cols-2 xl:grid-cols-3">
         {estimates.map(item => (
           <div
             key={item.model}
-            className={`flex items-center gap-2 rounded-md px-2 py-1.5 text-[11px] ${
+            className={`flex items-center flex-wrap gap-2 rounded-md px-3 py-2 text-sm ${
               (item.warnings || []).length ? "bg-amber-50 text-amber-800" : "bg-slate-50 text-slate-600"
             }`}
             title={(item.warnings || []).join("；") || undefined}
           >
-            <ModelAvatar model={item.model} size="xs" />
-            <span className="font-medium">{MODEL_LABELS[item.model]}</span>
+            <ModelIdentity model={item.model} className="font-medium" />
             <span className="ml-auto tabular-nums">
               {item.accounts ? `账号 ${item.accounts.usable}/${item.accounts.total} · ` : ""}
               并发 {item.concurrency} · {minutesLabel(item.seconds)}
@@ -72,11 +70,11 @@ export default function PreRunCheck({ models, answersPerModel }: Props) {
         ))}
       </div>
       {warned.length > 0 && (
-        <ul className="mt-2 space-y-1 text-[11px] leading-5 text-amber-700">
+        <ul className="mt-2 space-y-1 text-xs leading-5 text-amber-800">
           {warned.map(item => (
             <li key={item.model} className="flex items-start gap-1.5">
               <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-              <span>{MODEL_LABELS[item.model]}：{(item.warnings || []).join("；")}</span>
+              <span><ModelIdentity model={item.model} /> {(item.warnings || []).join("；")}</span>
             </li>
           ))}
         </ul>

@@ -2,6 +2,7 @@ import "server-only"
 
 import { createHash, randomUUID } from "crypto"
 import { kv } from "@/lib/kv"
+import { jobPayloadHash } from "@/lib/job-request-idempotency"
 import type { AgentActionDispatchResult } from "@/lib/agent/action-dispatch"
 import type { AgentActionName } from "@/types/agent"
 
@@ -27,22 +28,6 @@ export type AgentActionAcquireResult =
   | { status: "existing"; result: AgentActionDispatchResult }
   | { status: "pending" }
   | { status: "conflict" }
-
-function stableValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stableValue)
-  if (!value || typeof value !== "object") return value
-  return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, nested]) => [key, stableValue(nested)]),
-  )
-}
-
-function payloadHash(payload: Record<string, unknown>): string {
-  return createHash("sha256")
-    .update(JSON.stringify(stableValue(payload)))
-    .digest("hex")
-}
 
 function keyPrefix(tokenId: string, action: AgentActionName, requestId: string): string {
   const digest = createHash("sha256")
@@ -78,7 +63,7 @@ export async function acquireAgentActionRequest(input: {
   requestId: string
   payload: Record<string, unknown>
 }): Promise<AgentActionAcquireResult> {
-  const hash = payloadHash(input.payload)
+  const hash = jobPayloadHash(input.payload)
   const prefix = keyPrefix(input.tokenId, input.action, input.requestId)
   const resultKey = `${prefix}:result`
   const existing = await storedResult(resultKey, hash)

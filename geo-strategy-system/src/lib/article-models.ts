@@ -1,7 +1,7 @@
 import "server-only"
 
 import { getAiProviderRuntimeSetting, listAiProviderPublicSettings } from "@/lib/ai-settings"
-import { DEFAULT_ARTICLE_MODEL_PROVIDER } from "@/lib/article-model-default"
+import { DEFAULT_ARTICLE_MODEL, DEFAULT_ARTICLE_MODEL_PROVIDER } from "@/lib/article-model-default"
 import {
   getAiGatewayProviderRuntime,
   listAiGatewayProvidersPublic,
@@ -96,7 +96,7 @@ export function chooseDefaultArticleModel(catalog: ArticleModelCatalog): Default
   if (preferred?.hasApiKey && preferred.model) {
     return {
       providerKey: DEFAULT_ARTICLE_MODEL_PROVIDER,
-      model: preferred.model,
+      model: DEFAULT_ARTICLE_MODEL,
       preferredProviderAvailable: true,
     }
   }
@@ -128,7 +128,7 @@ export function chooseDefaultArticleModel(catalog: ArticleModelCatalog): Default
 
   return {
     providerKey: DEFAULT_ARTICLE_MODEL_PROVIDER,
-    model: preferred?.model || "",
+    model: DEFAULT_ARTICLE_MODEL,
     preferredProviderAvailable: false,
   }
 }

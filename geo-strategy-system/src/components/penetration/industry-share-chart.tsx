@@ -169,7 +169,7 @@ export default function IndustryShareChart({
               const ratio = payload?.ratio ?? 0
               const count = payload?.count ?? 0
               const label = payload?.isOur
-                ? subjectType === "person" ? "目标人物可见率" : "我方品牌渗透率"
+                ? subjectType === "person" ? "目标人物可见率" : "我方品牌提及率"
                 : `${resolvedEntityLabel}提及率`
               return [`${value}% · ${count} 次提及 · 声量占比 ${ratio}%`, label]
             }}

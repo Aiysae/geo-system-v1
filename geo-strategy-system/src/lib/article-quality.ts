@@ -493,7 +493,7 @@ export function validateGeneratedArticle(args: {
       blocking: true,
     })
   }
-  if (longForm && formatSignalCount(article, articleFormat) < 2) {
+  if (longForm && !args.methodologyTrace?.methodVersion && formatSignalCount(article, articleFormat) < 2) {
     issues.push({
       code: "article_format_structure_missing",
       message: `正文没有形成${format.title}需要的“${format.answerPattern.join("、")}”结构`,

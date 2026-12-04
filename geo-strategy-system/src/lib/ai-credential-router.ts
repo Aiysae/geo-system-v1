@@ -70,15 +70,18 @@ function satisfiesRequest(
   const strictWebRequest = (request.module === "penetration" || request.module === "keywordStrategy")
     && request.requiredCapabilities?.includes("native_web")
     && request.requiredCapabilities?.includes("auditable_sources")
-  const verifiedStrictWebModel = strictWebRequest
-    && (request.model
-      ? credential.verifiedWebModels.includes(request.model)
-      : credential.verifiedWebModels.length > 0)
+  const verifiedWebModel = request.model
+    ? credential.verifiedWebModels.includes(request.model)
+    : credential.verifiedWebModels.length > 0
+  const verifiedStrictWebModel = strictWebRequest && verifiedWebModel
   const verifiedStrictWebOverride = verifiedStrictWebModel
     && verified.has("native_web")
     && verified.has("auditable_sources")
   const verifiedExternalSearchGenerationOverride =
-    (request.vendor === "kimi" || request.vendor === "deepseek")
+    (request.vendor === "kimi" || request.vendor === "deepseek"
+      || ((request.vendor === "doubao" || request.vendor === "qwen")
+        && request.requiredCapabilities?.includes("chat")
+        && verifiedWebModel && verified.has("native_web") && verified.has("auditable_sources")))
     && request.module === "penetration"
     && (request.requiredCapabilities || []).every(capability => capability === "chat")
     && verified.has("chat")
@@ -749,31 +752,5 @@ export async function recordAiCredentialFailure(
       "[ai-credential-router] failed to record failure",
       storeError instanceof Error ? storeError.message : String(storeError),
     )
-  }
-}
-
-export async function withAiCredential<T>(
-  request: AiCredentialSelectionRequest,
-  task: (credential: AiCredentialRuntime) => Promise<T>,
-): Promise<T> {
-  const lease = await acquireAiCredential(request)
-  const startedAt = Date.now()
-  try {
-    const result = await task(lease.credential)
-    await recordAiCredentialSuccess(lease.credential, Date.now() - startedAt, {
-      module: request.module,
-      model: request.model,
-      requiredCapabilities: request.requiredCapabilities,
-    })
-    return result
-  } catch (error) {
-    await recordAiCredentialFailure(lease.credential, error, {
-      module: request.module,
-      model: request.model,
-      requiredCapabilities: request.requiredCapabilities,
-    })
-    throw error
-  } finally {
-    await lease.release()
   }
 }

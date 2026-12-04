@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { resolveWorkspaceAccess } from "@/lib/client-accounts"
+import { filterClientWorkspacePenetration } from "@/lib/penetration/history-access"
 import {
   listAccessibleTeamClientShares,
   listTeamsForUser,
@@ -21,8 +22,15 @@ export async function GET(request: NextRequest) {
   const auth = await requireUserId()
   if (!auth.ok) return auth.response
   try {
+    const access = await resolveWorkspaceAccess(auth.userId)
+    if (!access.ok) {
+      return noStore(NextResponse.json(
+        { error: access.message, code: access.code },
+        { status: 403 },
+      ))
+    }
     const teamId = String(request.nextUrl.searchParams.get("teamId") || "").trim()
-    if (teamId) {
+    if (teamId && access.mode !== "client") {
       const teams = await listTeamsForUser(auth.userId)
       if (!teams.some(summary => summary.team.id === teamId)) {
         return noStore(NextResponse.json({
@@ -41,16 +49,17 @@ export async function GET(request: NextRequest) {
       return noStore(NextResponse.json({ clients: [...unique.values()] }))
     }
 
-    const access = await resolveWorkspaceAccess(auth.userId)
-    if (!access.ok) {
-      return noStore(NextResponse.json(
-        { error: access.message, code: access.code },
-        { status: 403 },
-      ))
-    }
     let clients = await listWorkspaceClients(access.ownerUserId)
     if (access.mode === "client") {
-      clients = clients.filter(record => record.client.id === access.clientId)
+      clients = await Promise.all(clients
+        .filter(record => record.client.id === access.clientId)
+        .map(async record => ({
+          ...record,
+          client: {
+            ...record.client,
+            penetration: await filterClientWorkspacePenetration(access.link, record.client.penetration),
+          },
+        })))
     }
     return noStore(NextResponse.json({ clients }))
   } catch (error) {

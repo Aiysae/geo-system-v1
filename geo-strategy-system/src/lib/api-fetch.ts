@@ -70,7 +70,10 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
       /* 非 JSON，忽略 */
     }
   } else if (res.ok && shouldRefreshCredits(requestMethod(input, init))) {
-    handlers?.onSuccess()
+    // Both the ordinary wallet and the current brand's allowance listen here.
+    // Keep the existing read throttle; one event refreshes both without extra polling.
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("credits:refresh"))
+    else handlers?.onSuccess()
   }
 
   return res

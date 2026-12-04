@@ -2,34 +2,41 @@ name: Deploy geo-strategy-system to ECS
 
 on:
   push:
-    branches: [main]
-    paths:
-      - "geo-strategy-system/**"
-      - ".github/workflows/deploy-geo.yml"
+    branches: ["codex/formal-release-*"]
   workflow_dispatch:
     inputs:
-      runner:
-        description: "Runner label used for this deployment"
-        required: false
-        default: "ubuntu-latest"
-        type: string
+      release_mode:
+        description: "Verify only, build on ECS without activation, install only callback capability, or enable the complete approved release"
+        type: choice
+        options: [verify-only, prepare, callback-bootstrap, official-ga]
+        default: verify-only
       import_ai_credentials:
-        description: "Securely import and verify the temporary AI credential workbook"
+        description: "Optional admin-only AI workbook import after full release; leave unchecked for releases"
         required: false
         default: false
         type: boolean
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.release_mode != 'verify-only' && 'geo-ecs-production' || format('geo-verify-{0}', github.ref) }}
+  cancel-in-progress: false
+
 jobs:
   deploy:
-    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
           cache-dependency-path: geo-strategy-system/package-lock.json
 
@@ -37,15 +44,34 @@ jobs:
         working-directory: geo-strategy-system
         run: npm ci --include=dev
 
+      - name: Install desktop test dependencies (no native download)
+        working-directory: geo-strategy-system/desktop
+        run: npm ci --ignore-scripts
+
       - name: Validate application types
         working-directory: geo-strategy-system
         run: npx tsc --noEmit
 
-      - name: Run all tests
+      - name: Run all tests in isolated local services
         working-directory: geo-strategy-system
-        run: npm test
+        run: |
+          set -euo pipefail
+          docker pull postgres:16-alpine
+          docker pull redis:7-alpine
+          npx playwright install --with-deps chromium
+          npm run test:official-accounts
+          npm test
 
-      - name: Upload source to ECS
+      - name: Build and probe the production Web artifact without credentials
+        working-directory: geo-strategy-system
+        run: |
+          set -euo pipefail
+          NEXT_TELEMETRY_DISABLED=1 GEO_LOW_MEMORY_BUILD=1 NODE_OPTIONS=--max-old-space-size=3072 \
+            GEO_SKIP_BUILD_TYPECHECK=1 KV_BACKEND=file GEO_LOCAL_PUBLISHING=0 npm run build -- --webpack
+          node deploy/ecs/probe-build.cjs "$PWD"
+
+      - name: Upload source to isolated ECS release
+        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.release_mode == 'prepare' || inputs.release_mode == 'callback-bootstrap' || inputs.release_mode == 'official-ga') }}
         env:
           ECS_HOST: ${{ secrets.ECS_HOST }}
           ECS_USER: ${{ secrets.ECS_USER }}
@@ -63,7 +89,11 @@ jobs:
 
           PORT="${ECS_SSH_PORT:-22}"
           DEPLOY_PATH="${DEPLOY_PATH:-/var/www/geo-strategy-system/geo-system-v1}"
-          REMOTE_APP_DIR="${DEPLOY_PATH%/}/geo-strategy-system"
+          RELEASE_ID="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          [[ "$DEPLOY_PATH" == /* && "$DEPLOY_PATH" != / && "$RELEASE_ID" =~ ^[0-9]+-[0-9]+$ ]]
+          REMOTE_RELEASE_ROOT="${DEPLOY_PATH%/}/.geo-releases"
+          REMOTE_APP_DIR="$REMOTE_RELEASE_ROOT/$RELEASE_ID"
+          printf -v REMOTE_RELEASE_ROOT_Q '%q' "$REMOTE_RELEASE_ROOT"
           printf -v REMOTE_APP_DIR_Q '%q' "$REMOTE_APP_DIR"
           KEY_FILE="${RUNNER_TEMP:-$HOME/.ssh}/geo_ecs_key"
           KNOWN_HOSTS_FILE="${RUNNER_TEMP:-$HOME/.ssh}/geo_ecs_known_hosts"
@@ -98,7 +128,8 @@ jobs:
             exit 1
           fi
 
-          ssh "${SSH_OPTS[@]}" "$ECS_USER@$ECS_HOST" "mkdir -p $REMOTE_APP_DIR_Q"
+          # Never sync the live service tree or reuse a candidate of another run.
+          ssh "${SSH_OPTS[@]}" "$ECS_USER@$ECS_HOST" "mkdir -p $REMOTE_RELEASE_ROOT_Q && test ! -L $REMOTE_RELEASE_ROOT_Q && mkdir -m 700 $REMOTE_APP_DIR_Q"
           upload_ok=0
           for attempt in 1 2 3; do
             if rsync -az --delete \
@@ -107,8 +138,11 @@ jobs:
               --exclude 'node_modules' \
               --exclude '.next' \
               --exclude '.data' \
-              --exclude '.env.local' \
-              --exclude '.env.production' \
+              --exclude '.env' \
+              --exclude '.env.*' \
+              --exclude 'outputs' \
+              --exclude 'tmp' \
+              --exclude 'dist' \
               --exclude 'integrations/local-publisher/vendor/platform-service.cjs' \
               --exclude 'integrations/local-publisher/vendor/multimedia-platform-service.cjs' \
               --exclude 'integrations/local-publisher/vendor/login-detectors.cjs' \
@@ -125,20 +159,25 @@ jobs:
             exit 1
           fi
 
-      - name: Build and restart application
+      - name: Build or activate the vetted ECS release
+        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.release_mode == 'prepare' || inputs.release_mode == 'callback-bootstrap' || inputs.release_mode == 'official-ga') }}
         env:
           ECS_HOST: ${{ secrets.ECS_HOST }}
           ECS_USER: ${{ secrets.ECS_USER }}
-          ECS_SSH_KEY: ${{ secrets.ECS_SSH_KEY }}
           ECS_SSH_PORT: ${{ secrets.ECS_SSH_PORT }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          GEO_RELEASE_MODE: ${{ inputs.release_mode }}
         run: |
           set -euo pipefail
           PORT="${ECS_SSH_PORT:-22}"
           DEPLOY_PATH="${DEPLOY_PATH:-/var/www/geo-strategy-system/geo-system-v1}"
+          RELEASE_ID="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          [[ "$DEPLOY_PATH" == /* && "$DEPLOY_PATH" != / && "$RELEASE_ID" =~ ^[0-9]+-[0-9]+$ ]]
           KEY_FILE="${RUNNER_TEMP:-$HOME/.ssh}/geo_ecs_key"
           KNOWN_HOSTS_FILE="${RUNNER_TEMP:-$HOME/.ssh}/geo_ecs_known_hosts"
           printf -v DEPLOY_PATH_Q '%q' "$DEPLOY_PATH"
+          printf -v RELEASE_ID_Q '%q' "$RELEASE_ID"
+          printf -v RELEASE_MODE_Q '%q' "$GEO_RELEASE_MODE"
 
           ssh \
             -i "$KEY_FILE" \
@@ -149,60 +188,14 @@ jobs:
             -o ServerAliveInterval=15 \
             -o ServerAliveCountMax=2 \
             "$ECS_USER@$ECS_HOST" \
-            "DEPLOY_PATH=$DEPLOY_PATH_Q bash -s" <<'REMOTE_SCRIPT'
+            "DEPLOY_PATH=$DEPLOY_PATH_Q RELEASE_ID=$RELEASE_ID_Q RELEASE_MODE=$RELEASE_MODE_Q bash -s" <<'REMOTE_SCRIPT'
             set -euo pipefail
-            cd "$DEPLOY_PATH"
-
-            APP_DIR="${DEPLOY_PATH%/}/geo-strategy-system"
-            if [ ! -f "$APP_DIR/package.json" ] || ! grep -q '"name"[[:space:]]*:[[:space:]]*"geo-strategy-system"' "$APP_DIR/package.json"; then
-              echo "Could not find geo-strategy-system package.json at $APP_DIR"
-              exit 1
-            fi
-
-            cd "$APP_DIR"
-
-            ENV_FILE=""
-            for candidate in "$APP_DIR/.env.production" "$APP_DIR/../.env.production" "$DEPLOY_PATH/.env.production" "$DEPLOY_PATH/../.env.production"; do
-              if [ -f "$candidate" ]; then
-                ENV_FILE="$candidate"
-                break
-              fi
-            done
-
-            if [ -n "$ENV_FILE" ]; then
-              set -a
-              # shellcheck disable=SC1091
-              source "$ENV_FILE"
-              set +a
-            else
-              echo "Warning: .env.production not found; using existing environment"
-            fi
-
-            if [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then
-              npm ci --include=dev
-            else
-              npm install
-            fi
-
-            if [ -n "${DATABASE_URL:-}" ]; then
-              npm run db:migrate:system-outputs
-              npm run db:migrate:penetration-automation
-              npm run db:migrate:feedback-automation
-              npm run db:migrate:publishing-plans
-              npm run db:migrate:content-production
-            fi
-
-            GEO_LOW_MEMORY_BUILD=1 \
-              GEO_SKIP_BUILD_TYPECHECK=1 \
-              NODE_OPTIONS=--max-old-space-size=3072 \
-              npm run build
-
-            pm2 startOrReload ecosystem.config.cjs --update-env
-            pm2 save
+            APP="${DEPLOY_PATH%/}/.geo-releases/$RELEASE_ID"
+            exec bash "$APP/deploy/ecs/ship-web.sh" "$DEPLOY_PATH" "$RELEASE_ID" "$RELEASE_MODE"
           REMOTE_SCRIPT
 
       - name: Securely import and verify AI credentials
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.import_ai_credentials }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.import_ai_credentials && inputs.release_mode == 'official-ga' }}
         env:
           ECS_HOST: ${{ secrets.ECS_HOST }}
           ECS_USER: ${{ secrets.ECS_USER }}
@@ -224,6 +217,7 @@ jobs:
           REMOTE_IMPORT_FILE="/tmp/geo_ai_credentials_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}.xlsx"
           printf -v DEPLOY_PATH_Q '%q' "$DEPLOY_PATH"
           printf -v REMOTE_IMPORT_FILE_Q '%q' "$REMOTE_IMPORT_FILE"
+          printf -v RELEASE_ID_Q '%q' "${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 
           umask 077
           printf '%s' "$AI_CREDENTIAL_IMPORT_XLSX_B64" | base64 --decode > "$LOCAL_IMPORT_FILE"
@@ -245,7 +239,7 @@ jobs:
             -o ServerAliveInterval=15 \
             -o ServerAliveCountMax=4 \
             "$ECS_USER@$ECS_HOST" \
-            "DEPLOY_PATH=$DEPLOY_PATH_Q IMPORT_FILE=$REMOTE_IMPORT_FILE_Q bash -s" <<'REMOTE_SCRIPT'
+            "DEPLOY_PATH=$DEPLOY_PATH_Q RELEASE_ID=$RELEASE_ID_Q IMPORT_FILE=$REMOTE_IMPORT_FILE_Q bash -s" <<'REMOTE_SCRIPT'
             set -euo pipefail
             umask 077
             cleanup_import() {
@@ -254,10 +248,12 @@ jobs:
             trap cleanup_import EXIT
             chmod 600 "$IMPORT_FILE"
 
-            APP_DIR="${DEPLOY_PATH%/}/geo-strategy-system"
+            APP_DIR="${DEPLOY_PATH%/}/.geo-releases/$RELEASE_ID"
+            test "$(node "$APP_DIR/deploy/ecs/activate-release.cjs" active "$DEPLOY_PATH")" = "$APP_DIR"
+            LEGACY="${DEPLOY_PATH%/}/geo-strategy-system"
             cd "$APP_DIR"
             ENV_FILE=""
-            for candidate in "$APP_DIR/.env.production" "$APP_DIR/../.env.production" "$DEPLOY_PATH/.env.production" "$DEPLOY_PATH/../.env.production"; do
+            for candidate in "${GEO_ENV_FILE:-}" "$LEGACY/.env.production" "$DEPLOY_PATH/.env.production" "$DEPLOY_PATH/../.env.production"; do
               if [ -f "$candidate" ]; then
                 ENV_FILE="$candidate"
                 break
@@ -280,7 +276,7 @@ jobs:
           rm -f "$LOCAL_IMPORT_FILE"
 
       - name: Remove temporary AI workbook
-        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.import_ai_credentials }}
+        if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.release_mode == 'official-ga' && inputs.import_ai_credentials }}
         env:
           ECS_HOST: ${{ secrets.ECS_HOST }}
           ECS_USER: ${{ secrets.ECS_USER }}

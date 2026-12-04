@@ -82,4 +82,18 @@ assert.equal(workspace.applyBackgroundJobToClient({
   },
 }, researchJob, "succeeded"), null)
 
+// Restoring a historical script must not inherit a newly selected article form.
+const articleClient = {
+  ...client,
+  backgroundJobs: {},
+  articleGeneration: { promptKey: "pitfallGuide", outputKind: "article", output: "旧稿", status: "idle" },
+} as unknown as Client
+for (const [promptKey, outputKind] of [["shortVideoScript", "videoScript"], ["brandSingleQuestionVideoScript", "videoScript"], ["rewrite", "article"]] as const) {
+  const result = workspace.applyBackgroundJobToClient(articleClient, {
+    ...researchJob, kind: "articleGeneration", result: { promptKey, article: "本次结果" },
+  }, "succeeded")
+  assert.equal(result?.articleGeneration?.outputKind, outputKind)
+  assert.equal(result?.articleGeneration?.output, "本次结果")
+}
+
 console.log("background workspace state tests passed")

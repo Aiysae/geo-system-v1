@@ -1,8 +1,7 @@
 "use client"
 
 import { Trophy, TrendingDown } from "lucide-react"
-import { MODEL_LABELS } from "@/lib/model-labels"
-import ModelAvatar from "@/components/model-avatar"
+import { ModelIdentity } from "@/components/model-identity"
 import type { AnalysisSubjectType, PerModelRate } from "@/types"
 
 interface Props {
@@ -29,6 +28,7 @@ export default function BrandRankingCard({
   topCompetitors,
   subjectType = "brand",
 }: Props) {
+  const hasAnswers = perModelRate.some(item => item.total > 0)
   const inIndustry = ranking != null
   return (
     <div className="space-y-4">
@@ -45,11 +45,11 @@ export default function BrandRankingCard({
           </>
         ) : (
           <>
-            <div className="flex items-center justify-center gap-2 text-xs text-amber-600 mb-1">
+            <div className="flex items-center justify-center gap-2 text-xs text-amber-200 mb-1">
               <TrendingDown className="h-3.5 w-3.5" />
-              {subjectType === "person" ? "未进入同行人物推荐" : "未进入行业推荐"}
+              {subjectType === "person" ? "未进入同行人物推荐" : hasAnswers ? "未进入行业推荐" : "排名待检测"}
             </div>
-            <div className="text-3xl font-bold text-white/60">未上榜</div>
+            <div className="text-3xl font-bold text-white/60">{hasAnswers ? "未上榜" : "暂无有效回答"}</div>
           </>
         )}
       </div>
@@ -64,10 +64,7 @@ export default function BrandRankingCard({
             const hasValidAnswer = p.total > 0
             return (
               <div key={p.model} className="flex items-center gap-2 text-xs">
-                <span className="flex w-20 items-center gap-1.5 text-slate-600">
-                  <ModelAvatar model={p.model} size="xs" />
-                  <span className="truncate">{MODEL_LABELS[p.model]}</span>
-                </span>
+                <ModelIdentity model={p.model} className="w-28 shrink-0 text-slate-600" />
                 <div className="flex-1 h-2.5 bg-slate-100 rounded-full overflow-hidden ring-1 ring-slate-200/70">
                   <div
                     className={`h-full rounded-full ${MODEL_BAR[p.model] || "bg-gradient-to-r from-[#1677FF] to-[#00C8FF]"}`}

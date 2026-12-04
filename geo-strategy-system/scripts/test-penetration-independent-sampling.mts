@@ -1,3 +1,4 @@
+import { seedPenetrationSearchAccount } from "./fixtures/penetration-search-account.mjs"
 import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
@@ -141,6 +142,7 @@ async function runDetection(runId: string, questions: string[]): Promise<Penetra
 
 try {
   const testStartedAt = Date.now()
+  await seedPenetrationSearchAccount("sampling-test")
   const question = "同一个问题是否会重新联网回答？"
   const first = await runDetection("penetration_first_run_123456", [question, question])
   const firstItems = first.byModel.doubao || []
@@ -196,7 +198,7 @@ try {
   assert.equal(appended.aggregated.totalSlots, 3, "追加样本必须参与统计")
   assert.ok(
     Date.now() - testStartedAt < 5_000,
-    "an empty credential pool must fall back immediately instead of waiting for a lease timeout",
+    "isolated requests must not wait on the healthy generation and search leases",
   )
 
   console.log("Penetration independent sampling contract passed.")

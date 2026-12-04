@@ -31,8 +31,11 @@ const BACKGROUND_CONFIG: Record<string, {
   knowledgeImport: { module: "keyword", title: "客户资料导入" },
   keywordAdvantages: { module: "keyword", title: "核心优势提炼" },
   keywordStrategy: { module: "keyword", title: "关键词策略生成" },
+  keywordTitles: { module: "keyword", title: "独立标题生成" },
   keywordWebsitePrompt: { module: "keyword", title: "第三方网站 Prompt 生成" },
   videoProduction: { module: "article", title: "视频生产" },
+  imageTextGeneration: { module: "article", title: "图文生成" },
+  imageTextImage: { module: "article", title: "图文配图" },
 }
 
 function normalizeStatus(status: string, retrying = false): TaskCenterStatus {
@@ -114,10 +117,12 @@ export async function syncBackgroundJobTask(job: CommonJob & {
     error: job.error,
     resultUrl: job.kind === "videoProduction"
       ? buildWorkspaceResultUrl({ clientId: job.clientId, teamId: job.teamId, module: "video" })
-      : workspaceUrl(job.clientId, config.module, job.teamId, {
-          view: backgroundResultView(job.kind),
-          jobId: job.id,
-        }),
+      : job.kind === "imageTextGeneration" || job.kind === "imageTextImage"
+        ? buildWorkspaceResultUrl({ clientId: job.clientId, teamId: job.teamId, module: "imageText", jobId: job.id })
+        : workspaceUrl(job.clientId, config.module, job.teamId, {
+            view: backgroundResultView(job.kind),
+            jobId: job.id,
+          }),
     canCancel: active(status),
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,

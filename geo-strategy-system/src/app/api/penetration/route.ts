@@ -49,6 +49,10 @@ import {
 import { runPenetrationProviderCall } from "@/lib/penetration/provider-concurrency"
 import { isCompletePenetrationItem } from "@/lib/penetration/slot-policy"
 import { getPenetrationModelReadiness } from "@/lib/penetration/model-readiness"
+import { isDeepSeekQuestionSearchModel } from "@/lib/penetration/search-route"
+import { handlePremiumPenetrationRequest } from "@/lib/penetration/premium-request"
+import { PenetrationJobSubmissionError } from "@/lib/penetration/job-creation"
+import { PremiumStoreError } from "@/lib/premium/store"
 import { requireOperationAccess, type OperationAccessContext } from "@/lib/team-access"
 import { hasTeamPermission } from "@/lib/team-permissions"
 import { listWorkspaceClients } from "@/lib/workspace-store"
@@ -98,7 +102,7 @@ interface PenetrationAuditProfile {
 function blindQueryTimeoutSec(model: ModelKey): number {
   const envValue = Number(process.env[`PENETRATION_${model.toUpperCase()}_TIMEOUT_SEC`])
   if (Number.isFinite(envValue) && envValue >= 30) return Math.min(300, Math.round(envValue))
-  // Qwen's agent search runs several rounds before answering.
+  // Tool search can run several rounds before answering.
   if (model === "ernie" || model === "kimi" || model === "qwen") return 180
   if (model === "hunyuan") return 240
   if (model === "doubao") return 150
@@ -374,27 +378,21 @@ function summarizeSourceDomains(sources: PenetrationSource[]): SourceDomainCount
 }
 
 async function getPenetrationAuditProfile(model: ModelKey): Promise<PenetrationAuditProfile> {
-  const config = await getAiProviderRuntimeSetting(model)
-
-  if (model === "qwen") {
-    return config.extra.enableSearch === true
-      ? {
-          searchMode: "native_web",
-          promptPurity: "raw_question_only",
-          webVerificationNote: "已请求通义千问/百炼官方联网搜索插件；该插件会产生独立百炼计费。",
-        }
-      : {
-          searchMode: "none",
-          promptPurity: "raw_question_only",
-          webVerificationNote: "后台未启用通义千问/百炼官方联网搜索插件，严格模式不会使用本地检索兜底。",
-        }
+  if (isDeepSeekQuestionSearchModel(model)) {
+    return {
+      searchMode: "external_tool_web",
+      promptPurity: "raw_question_only",
+      webVerificationNote: `严格模式由${ADAPTERS[model].label}官方模型作答，通过 DeepSeek 官方搜索与网页读取接口检索，并保留可审计网址。`,
+    }
   }
+  const config = await getAiProviderRuntimeSetting(model)
 
   if (model === "ernie") {
     return {
-      searchMode: "native_web",
+      searchMode: config.extra.penetrationSearchProvider === "moonshot" || config.extra.penetrationSearchProvider === "deepseek"
+        ? "external_tool_web" : "native_web",
       promptPurity: "raw_question_only",
-      webVerificationNote: "严格模式使用百度 AI 搜索 required 强制联网，并只接收网页类型 references。",
+      webVerificationNote: "已执行联网搜索，并核验返回的网页信源。",
     }
   }
 
@@ -411,22 +409,6 @@ async function getPenetrationAuditProfile(model: ModelKey): Promise<PenetrationA
       searchMode: "external_tool_web",
       promptPurity: "raw_question_only",
       webVerificationNote: "严格模式由 DeepSeek 官方模型作答，并通过 DeepSeek 官方搜索与网页读取接口（App 同款）返回完整可审计网址。",
-    }
-  }
-
-  if (model === "doubao") {
-    return {
-      searchMode: "native_web",
-      promptPurity: "raw_question_only",
-      webVerificationNote: "严格模式使用火山方舟 Responses API 内置 web_search，并读取网址引用。",
-    }
-  }
-
-  if (model === "kimi") {
-    return {
-      searchMode: "external_tool_web",
-      promptPurity: "raw_question_only",
-      webVerificationNote: "严格模式由 Moonshot 官方 Kimi 作答，并通过 Kimi 官方搜索接口返回完整可审计网址。",
     }
   }
 
@@ -1529,6 +1511,8 @@ async function handler(req: NextRequest) {
         brandAliases = client.brandAliases ?? []
         competitors = client.competitors
       }
+      const premium = await handlePremiumPenetrationRequest(req, body, directAccess)
+      if (premium) return premium
     }
 
     if (!ourBrand) {
@@ -1755,7 +1739,7 @@ async function handler(req: NextRequest) {
 
     const successfulSlots = results.filter(result => isCompletePenetrationItem(result.item)).length
     if (reservation) {
-      await settleReservedCredits(reservation, estimateFeatureCredits(featureKey, successfulSlots))
+      await settleReservedCredits(reservation, successfulSlots > 0 ? estimateFeatureCredits(featureKey, successfulSlots) : 0)
       reservation = null
     }
 
@@ -1793,6 +1777,9 @@ async function handler(req: NextRequest) {
     )
   } catch (e) {
     await refundReservedCreditsQuietly(reservation)
+    if (e instanceof PremiumStoreError || e instanceof PenetrationJobSubmissionError) {
+      return NextResponse.json({ error: e.message, code: e instanceof PremiumStoreError ? e.code : e.name }, { status: e.status })
+    }
     console.error("[penetration] 未捕获异常:", e)
     return NextResponse.json(
       { error: e instanceof Error ? e.message : "服务器错误" },

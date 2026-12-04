@@ -1,3 +1,4 @@
+import { handlePremiumContentRequest } from "@/lib/premium/content-request"
 import { NextRequest, NextResponse } from "next/server"
 import type {
   Diagnosis,
@@ -208,6 +209,8 @@ export async function POST(req: NextRequest) {
 
     const featureKey = "diagnose"
     const cost = estimateFeatureCredits(featureKey)
+    const premium = await handlePremiumContentRequest(req, body, "diagnosis")
+    if (premium) return premium
     const guard = await authAndReserveCreditsForRequest(req, cost, {
       featureKey,
       source: "api:diagnose",

@@ -30,6 +30,7 @@ import type {
 export type ArticleBatchBasePayload = Pick<
   ArticleGenerationState,
   | "promptKey"
+  | "outputKind"
   | "modelProvider"
   | "model"
   | "coreQuestion"
@@ -40,6 +41,7 @@ export type ArticleBatchBasePayload = Pick<
   | "comparisonBrands"
   | "methodology"
   | "audience"
+  | "audiencePersonaId"
   | "extraRequirements"
   | "videoScriptConfig"
 > & {
@@ -71,6 +73,7 @@ export interface StoredArticleBatch extends Omit<ArticleBatchRecord, "items"> {
   workspaceOwnerUserId?: string
   teamId?: string
   requestId: string
+  inputDigest?: string
   cancelRequested?: boolean
   basePayload: ArticleBatchBasePayload
   items: StoredArticleBatchItem[]
@@ -171,6 +174,8 @@ function toPublicItem(item: StoredArticleBatchItem): ArticleBatchItemRecord {
     matchedAdvantage: item.matchedAdvantage,
     subIntent: item.subIntent,
     queryStyle: item.queryStyle,
+    methodKey: item.methodKey,
+    outputKind: item.outputKind,
     methodologyCandidates: item.methodologyCandidates,
     platformCandidates: item.platformCandidates,
     targetPlatform: item.targetPlatform,
@@ -226,6 +231,7 @@ export function toPublicArticleBatch(batch: StoredArticleBatch): ArticleBatchRec
     clientId: batch.clientId,
     mode: batch.mode || (batch.topicMode === "strategy" ? "strategy" : "standard"),
     promptKey: batch.promptKey,
+    outputKind: batch.outputKind,
     promptTitle: batch.promptTitle,
     modelProvider: batch.modelProvider,
     model: batch.model,
@@ -485,6 +491,7 @@ export function createStoredArticleBatchInput(args: {
   teamId?: string
   clientId: string
   requestId: string
+  inputDigest?: string
   promptKey: ArticlePromptKey
   promptTitle: string
   modelProvider: ArticleModelProviderKey
@@ -506,7 +513,9 @@ export function createStoredArticleBatchInput(args: {
     teamId: args.teamId,
     clientId: args.clientId,
     requestId: args.requestId,
+    inputDigest: args.inputDigest,
     promptKey: args.promptKey,
+    outputKind: args.basePayload.outputKind,
     promptTitle: args.promptTitle,
     modelProvider: args.modelProvider,
     model: args.model,

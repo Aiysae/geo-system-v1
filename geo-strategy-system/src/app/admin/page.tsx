@@ -31,7 +31,7 @@ export default async function AdminPage() {
           <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-50 ring-1 ring-rose-200 flex items-center justify-center mb-5">
             <ShieldCheck className="h-7 w-7 text-rose-500" />
           </div>
-          <h1 className="text-lg font-bold text-slate-900">无权限访问</h1>
+          <h1 className="geo-display-title text-lg font-bold text-slate-900">无权限访问</h1>
           <p className="text-sm text-slate-500 mt-2 leading-relaxed">
             当前账号没有管理员权限，请使用管理员账号登录。
           </p>
@@ -94,14 +94,17 @@ export default async function AdminPage() {
             <div className="text-[11px] text-slate-400 mb-1.5 tracking-[0.18em] uppercase font-medium">
               Users
             </div>
-            <h1 className="text-2xl md:text-3xl font-bold tracking-tight bg-gradient-to-r from-slate-900 to-slate-600 bg-clip-text text-transparent">
+            <h1 className="geo-display-title text-2xl md:text-3xl font-bold tracking-tight bg-gradient-to-r from-slate-900 to-slate-600 bg-clip-text text-transparent">
               用户列表
             </h1>
           </div>
+          <div className="flex flex-wrap items-center gap-3">
+          <Link href={`/admin/users/${encodeURIComponent(currentUser.id)}/premium`} className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white">开通品牌高级版</Link>
           <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white ring-1 ring-slate-200 text-xs text-slate-600">
             <Sparkles className="h-3.5 w-3.5 text-amber-500" />
             共 <span className="font-mono font-bold text-slate-900">{rows.length}</span> 个用户
           </span>
+          </div>
         </div>
 
         <AdminInternalDataNotice className="mb-5" />

@@ -5,13 +5,12 @@ if(!process.env.PLAYWRIGHT_BROWSERS_PATH&&fs.existsSync(localBrowsers))process.e
 const {chromium}=require('playwright');
 const {adapters:localAdapters,byId:localAdapterById}=require('./platform-adapters/index.cjs');
 const urls={...require('./vendor/login-urls.json'),...Object.fromEntries(localAdapters.map(adapter=>[adapter.id,adapter.loginUrls]))};
-const detectors=require('./vendor/login-detectors.cjs');
 const {runSdk}=require('./sdk-runner.cjs');
 const {captureSession}=require('./session.cjs');
 const {fail}=require('./store.cjs');
 
 class AccountBrowser {
-  constructor(store,fixtureUrl){this.store=store;this.fixtureUrl=fixtureUrl;this.handles=new Map();this.opening=new Map();this.browser=null;this.starting=null;}
+  constructor(store,fixtureUrl,profileRunner=runSdk){this.profileRunner=profileRunner;this.store=store;this.fixtureUrl=fixtureUrl;this.handles=new Map();this.opening=new Map();this.browser=null;this.starting=null;}
   async getBrowser(){
     if(this.browser?.isConnected())return this.browser;
     if(this.starting)return this.starting;
@@ -38,6 +37,7 @@ class AccountBrowser {
     if(this.handles.size>=5)fail('最多同时打开 5 个账号窗口，请先关闭已完成的窗口');
     const effectivePlatform=account.platform==='DEMO_CSDN'?'CSDN':account.platform;
     const config=urls[effectivePlatform];if(!config)fail('该平台暂无登录地址');
+    const detectors=require('./vendor/login-detectors.cjs');
     const browser=await this.getBrowser();
     const state=account.session;
     const context=await browser.newContext({viewport:{width:1200,height:800},storageState:state?{cookies:state.cookies,origins:state.origins}:undefined,serviceWorkers:'block',acceptDownloads:false});
@@ -97,7 +97,7 @@ class AccountBrowser {
       if(!session.cookies.length&&!adapter)return;
       const result=adapter
         ?await adapter.verifySession({session})
-        :await runSdk({operation:'profile',platform:a.platform==='DEMO_CSDN'?'CSDN':a.platform,session},{directory:this.store.directory,fixtureUrl:a.platform==='DEMO_CSDN'?this.fixtureUrl:undefined,timeoutMs:30000});
+        :await this.profileRunner({operation:'profile',platform:a.platform==='DEMO_CSDN'?'CSDN':a.platform,session},{directory:this.store.directory,fixtureUrl:a.platform==='DEMO_CSDN'?this.fixtureUrl:undefined,timeoutMs:30000});
       if(this.handles.get(accountId)!==h)return;
       if(result.ok){
         const updated=result.session||await this.captureState(h);

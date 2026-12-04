@@ -526,3 +526,6 @@ button:focus-visible,
     scroll-behavior: auto !important;
   }
 }
+
+.update-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.update-actions [hidden] { display: none; }

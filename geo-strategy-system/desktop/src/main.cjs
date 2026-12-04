@@ -15,11 +15,15 @@ const {
   shell,
   Tray,
 } = require("electron")
+const { createUpdateController } = require("./update-controller.cjs")
 const { autoUpdater } = require("electron-updater")
 const { createDownloadManager } = require("./download-manager.cjs")
 const {
   DEFAULT_APP_URL,
+  canRequestRecording,
   isSafeExternalUrl,
+  isOfficialAuthorizationUrl,
+  officialUpdateFallback,
   isTrustedAppUrl,
   normalizeAppUrl,
   resolveDesktopDeepLink,
@@ -59,7 +63,7 @@ let settingsStore = null
 let downloadManager = null
 let isQuitting = false
 let appIsOffline = false
-let updateState = { status: "idle", message: "当前已是最新版本" }
+let updates
 const displayedNotifications = new Map()
 
 app.setName("势途 GEO")
@@ -430,13 +434,32 @@ function installWebContentsGuards() {
 }
 
 function configurePermissions() {
+  const microphoneGrants = new WeakMap()
   const canWriteClipboard = (webContents, permission) => permission === "clipboard-sanitized-write"
     && Boolean(webContents)
     && isTrustedAppUrl(webContents.getURL(), APP_URL)
-  session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, _origin, details) => {
+    if (permission === "media" && webContents) {
+      const url = webContents.getURL()
+      return canRequestRecording(url, APP_URL, details, [details.mediaType]) && microphoneGrants.get(webContents) === url
+    }
     return canWriteClipboard(webContents, permission)
   })
-  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    if (permission === "media" && webContents) {
+      const url = webContents.getURL()
+      const window = BrowserWindow.fromWebContents(webContents)
+      if (!window || !canRequestRecording(url, APP_URL, details, details.mediaTypes)) return callback(false)
+      if (microphoneGrants.get(webContents) === url) return callback(true)
+      void dialog.showMessageBox(window, { type: "question", message: "允许本页使用麦克风吗？",
+        detail: "用于语音问答或会议录音。", buttons: ["取消", "允许"], defaultId: 0, cancelId: 0 })
+        .then(({response}) => {
+          const allowed = response === 1 && !webContents.isDestroyed() && webContents.getURL() === url
+          if (allowed) microphoneGrants.set(webContents, url)
+          callback(allowed)
+        }, () => callback(false))
+      return
+    }
     callback(canWriteClipboard(webContents, permission))
   })
   session.defaultSession.setDevicePermissionHandler(() => false)
@@ -546,62 +569,40 @@ function createTray() {
   tray.on("click", focusMainWindow)
 }
 
-function setUpdateState(status, message, extra = {}) {
-  updateState = { status, message, ...extra }
-  broadcastCenter({ type: "update", update: updateState })
-}
-
-function isMissingPublishedVersion(error) {
-  return String(error?.message || error || "").includes("No published versions")
-}
-
 async function checkForUpdates(userInitiated = false) {
-  if (!app.isPackaged || TEST_MODE) {
-    setUpdateState("development", "开发版不检查在线更新")
-    if (userInitiated) createCenterWindow("updates")
-    return updateState
-  }
-  setUpdateState("checking", "正在检查新版本")
   if (userInitiated) createCenterWindow("updates")
-  try {
-    await autoUpdater.checkForUpdates()
-  } catch (error) {
-    if (isMissingPublishedVersion(error)) {
-      setUpdateState("current", "当前已是最新内部版本")
-    } else {
-      setUpdateState("error", error instanceof Error ? error.message : "更新检查失败")
-    }
-  }
-  return updateState
+  return updates.check({ background: !userInitiated })
 }
 
 function configureAutoUpdater() {
-  autoUpdater.autoDownload = true
-  autoUpdater.autoInstallOnAppQuit = true
-  autoUpdater.on("checking-for-update", () => setUpdateState("checking", "正在检查新版本"))
-  autoUpdater.on("update-available", info => setUpdateState("downloading", `正在下载 ${info.version}`))
-  autoUpdater.on("update-not-available", () => setUpdateState("current", "当前已是最新版本"))
-  autoUpdater.on("download-progress", progress => {
-    setUpdateState("downloading", `正在下载新版本 ${Math.round(progress.percent)}%`, { percent: progress.percent })
+  const enabled = app.isPackaged && !TEST_MODE
+  // The stable click-to-update channel serves signed full files, not legacy differential maps.
+  autoUpdater.disableDifferentialDownload = true
+  updates = createUpdateController({
+    updater: autoUpdater, enabled,
+    emit: update => {
+      if (update.status === "error" && update.action === "install") isQuitting = false
+      broadcastCenter({ type: "update", update })
+    },
+    notify: (stage, version) => {
+      if (!Notification.isSupported()) { createCenterWindow("updates"); return }
+      const available = stage === "available"
+      const notification = new Notification({
+        title: available ? `势途 GEO ${version} 可下载` : "势途 GEO 新版本已就绪",
+        body: available ? "点击下载，或稍后在桌面中心更新。" : "点击查看，准备好后再重启安装。",
+        icon: ICON_PATH,
+      })
+      notification.on("click", () => {
+        createCenterWindow("updates")
+        if (available && updates.get().version === version) void updates.download()
+      })
+      notification.show()
+    },
   })
-  autoUpdater.on("update-downloaded", info => {
-    setUpdateState("ready", `${info.version} 已准备好，退出后自动安装`)
-    const notification = new Notification({
-      title: "势途 GEO 新版本已就绪",
-      body: "点击立即重启并完成更新。",
-      icon: ICON_PATH,
-    })
-    notification.on("click", () => {
-      isQuitting = true
-      autoUpdater.quitAndInstall()
-    })
-    notification.show()
-  })
-  autoUpdater.on("error", error => {
-    if (isMissingPublishedVersion(error)) setUpdateState("current", "当前已是最新内部版本")
-    else setUpdateState("error", error.message || "更新检查失败")
-  })
-  if (app.isPackaged && !TEST_MODE) setTimeout(() => void checkForUpdates(false), 15_000)
+  if (enabled) {
+    setTimeout(() => void checkForUpdates(), 15_000).unref()
+    setInterval(() => void checkForUpdates(), 6 * 60 * 60 * 1000).unref()
+  }
 }
 
 function registerIpcHandlers() {
@@ -614,6 +615,12 @@ function registerIpcHandlers() {
       arch: process.arch,
       networkMode: settingsStore.get().networkMode,
     }
+  })
+  ipcMain.handle("desktop:open-official-authorization", async (event, value) => {
+    assertRemoteSender(event)
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame || !isOfficialAuthorizationUrl(value)) return false
+    await shell.openExternal(value)
+    return true
   })
   ipcMain.handle("desktop:notify", (event, payload) => {
     assertRemoteSender(event)
@@ -647,7 +654,7 @@ function registerIpcHandlers() {
       app: { name: app.getName(), version: app.getVersion(), platform: process.platform, arch: process.arch },
       settings: settingsStore.get(),
       downloads: downloadManager.list(),
-      update: updateState,
+      update: updates.get(),
       offline: appIsOffline,
     }
   })
@@ -682,7 +689,33 @@ function registerIpcHandlers() {
   })
   ipcMain.handle("desktop:center-check-updates", async event => {
     assertCenterSender(event)
-    return await checkForUpdates(false)
+    return await updates.check()
+  })
+  ipcMain.handle("desktop:center-update-action", async (event, action) => {
+    assertCenterSender(event)
+    if (action === "download") return updates.download()
+    if (action === "later") return updates.later()
+    if (action === "manual") {
+      await shell.openExternal(officialUpdateFallback(process.platform, updates.get().version))
+      return updates.get()
+    }
+    if (action === "install") {
+      return updates.install(async () => {
+        if (downloadManager.list().some(d => ["choosing","progressing"].includes(d.status))) {
+          await dialog.showMessageBox(centerWindow, {type: "info", message: "请等待当前文件下载完成后再重启。"})
+          return false
+        }
+        const result = await dialog.showMessageBox(centerWindow, {
+          type: "question", buttons: ["稍后", "重启并安装"], defaultId: 0, cancelId: 0,
+          message: "现在重启势途 GEO 吗？", detail: "请先完成当前授权并保存正在编辑的内容。"
+        })
+        return result.response === 1
+      }, () => {
+        isQuitting = true
+        autoUpdater.quitAndInstall(false, true)
+      })
+    }
+    throw new Error("Unknown update action")
   })
   ipcMain.handle("desktop:center-retry-app", event => {
     assertCenterSender(event)
@@ -727,7 +760,7 @@ if (!hasSingleInstanceLock) {
     createTray()
     buildApplicationMenu()
     configureAutoUpdater()
-    if (app.isPackaged) app.setAsDefaultProtocolClient("shitugeo")
+    if (app.isPackaged && !TEST_MODE) app.setAsDefaultProtocolClient("shitugeo")
   })
 
   app.on("activate", () => {

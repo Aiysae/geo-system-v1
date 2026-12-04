@@ -1,3 +1,4 @@
+import { handlePremiumContentRequest } from "@/lib/premium/content-request"
 import { NextRequest, NextResponse } from "next/server"
 import { buildAiChatUrl, getAiProviderRuntimeSetting } from "@/lib/ai-settings"
 import { hasAiCredentialCandidate } from "@/lib/ai-credential-router"
@@ -194,6 +195,9 @@ export async function POST(req: NextRequest) {
     if (kind === "third-party" && !thirdPartySite) {
       return NextResponse.json({ error: "缺少第三方网站策略，请先生成完整 GEO 策略" }, { status: 400 })
     }
+
+    const premium = await handlePremiumContentRequest(req, body, "keywordWebsitePrompt")
+    if (premium) return premium
 
     const provider = kind === "third-party" ? "deepseek" : "qwen"
     const providerLabel = PROVIDER_LABELS[provider]

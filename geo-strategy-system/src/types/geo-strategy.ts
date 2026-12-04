@@ -15,7 +15,10 @@ export interface ApiProviderConfig {
 }
 
 /** 迁入到主系统后，按客户保存的关键词策略工作台状态 */
+export type KeywordTitleSet = { topic: string; titles: string[] }
+
 export interface KeywordStrategyState {
+  titleSuggestions?: KeywordTitleSet
   id: string
   name: string
   step: ToolStep

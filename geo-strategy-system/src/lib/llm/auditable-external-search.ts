@@ -5,7 +5,7 @@ import { fetchDeepSeekPage, searchDeepSeekWeb } from "./deepseek-web-search"
 import { searchYuanbaoWeb } from "./yuanbao-web-search"
 import { emitPenetrationRequestAudit } from "./blind-request-audit"
 import { extractArticleFromUrl } from "@/lib/article-extract"
-import { openaiCompatRaw, type ChatArgs } from "./openai-compat"
+import { emitTokenUsage, openaiCompatRaw, type ChatArgs } from "./openai-compat"
 
 const SEARCH_TOOL = {
   type: "function",
@@ -125,10 +125,34 @@ interface AuditableExternalSearchArgs {
   requestTimeoutSec: number
   temperature?: number
   extraBody?: Record<string, unknown>
+  extraHeaders?: Record<string, string>
   /** Distinct searches one answer may run (default 2). */
   maxSearches?: number
   /** Search results the model may open and read in full (default none). */
   pageReads?: number
+  /** Some providers require a named function to force the first search. */
+  initialToolChoice?: Record<string, unknown> | string
+}
+
+/** Keep the vendor's generation model while searching on the selected DeepSeek account. */
+export async function chatWithDeepSeekQuestionSearch(
+  input: Omit<AuditableExternalSearchArgs, "search" | "maxSearches" | "pageReads">,
+): Promise<string> {
+  const searchConfig = input.args.searchRuntimeOverride
+  if (searchConfig?.vendor !== "deepseek" || !searchConfig.apiKey.trim()) {
+    throw new Error(`${input.label} 严格联网缺少已分配的 DeepSeek 搜索账号或 API Key。`)
+  }
+  return chatWithAuditableExternalSearch({
+    ...input,
+    search: deepseekAuditableSearch(
+      searchConfig.apiKey,
+      input.args.timeoutSec ?? searchConfig.timeout ?? input.requestTimeoutSec,
+      10,
+      input.args.user,
+    ),
+    maxSearches: 4,
+    pageReads: 5,
+  })
 }
 
 function messageText(content: unknown): string {
@@ -232,11 +256,14 @@ export async function chatWithAuditableExternalSearch(
       tools,
       toolChoice: forceFinalAnswer || round === maxRounds - 1
         ? "none"
-        : searchExecuted ? "auto" : "required",
+        : searchExecuted ? "auto" : input.initialToolChoice ?? "required",
       extraBody: input.extraBody,
+      extraHeaders: input.extraHeaders,
+      transportRetries: args.transportRetries,
       timeoutMs: Math.max(30, input.requestTimeoutSec) * 1000,
       signal: args.signal,
     })
+    emitTokenUsage(data, args.onUsage)
     const choice = data.choices?.[0]
     if (!choice) throw new Error(`${input.label} 返回结构异常：缺少 choices。`)
     const message = choice.message

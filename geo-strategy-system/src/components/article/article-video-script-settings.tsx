@@ -10,10 +10,8 @@ import {
 } from "lucide-react"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Select } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import {
-  ARTICLE_VIDEO_PLATFORM_OPTIONS,
   normalizeArticleVideoScriptConfig,
 } from "@/lib/article-video-script"
 import type { ArticleVideoScriptConfig } from "@/types"
@@ -60,59 +58,11 @@ export default function ArticleVideoScriptSettings({
       <div className="grid gap-3 sm:grid-cols-2">
         <Label className="text-xs">
           <span className="mb-1.5 flex items-center gap-1.5 font-medium text-slate-500">
-            <Film className="h-3.5 w-3.5" />
-            发布平台
+            <Languages className="h-3.5 w-3.5" />输出语言
           </span>
-          <Select
-            value={config.platform}
-            onChange={event => update("platform", event.target.value as ArticleVideoScriptConfig["platform"])}
-          >
-            {ARTICLE_VIDEO_PLATFORM_OPTIONS.map(option => (
-              <option key={option.value} value={option.value}>{option.label}</option>
-            ))}
-          </Select>
+          <Input value={config.outputLanguage} onChange={event => update("outputLanguage", event.target.value)}
+            placeholder="简体中文" className="h-10 rounded-lg bg-white" />
         </Label>
-        {config.platform === "other" ? (
-          <Label className="text-xs">
-            <span className="mb-1.5 block font-medium text-slate-500">平台名称</span>
-            <Input
-              value={config.customPlatform || ""}
-              onChange={event => update("customPlatform", event.target.value)}
-              placeholder="填写发布平台"
-              className="h-10 rounded-lg bg-white"
-            />
-          </Label>
-        ) : (
-          <Label className="text-xs">
-            <span className="mb-1.5 flex items-center gap-1.5 font-medium text-slate-500">
-              <Languages className="h-3.5 w-3.5" />
-              输出语言
-            </span>
-            <Input
-              value={config.outputLanguage}
-              onChange={event => update("outputLanguage", event.target.value)}
-              placeholder="简体中文"
-              className="h-10 rounded-lg bg-white"
-            />
-          </Label>
-        )}
-      </div>
-
-      <div className="grid gap-3 sm:grid-cols-2">
-        {config.platform === "other" && (
-          <Label className="text-xs">
-            <span className="mb-1.5 flex items-center gap-1.5 font-medium text-slate-500">
-              <Languages className="h-3.5 w-3.5" />
-              输出语言
-            </span>
-            <Input
-              value={config.outputLanguage}
-              onChange={event => update("outputLanguage", event.target.value)}
-              placeholder="简体中文"
-              className="h-10 rounded-lg bg-white"
-            />
-          </Label>
-        )}
         <Label className="text-xs">
           <span className="mb-1.5 block font-medium text-slate-500">语言风格 / 地区口吻</span>
           <Input

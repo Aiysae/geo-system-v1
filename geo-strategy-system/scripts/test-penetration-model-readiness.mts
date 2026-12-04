@@ -34,9 +34,8 @@ try {
   // No account at all.
   assert.match((await getPenetrationModelReadiness("hunyuan")).reason || "", /后台没有已启用的腾讯元宝\/混元账号|后台没有已启用的.*混元账号/)
 
-  // A Doubao account that writes articles (so it has chat routes) but whose
-  // web verification was lost. The sweep used to skip it forever because any
-  // existing route counted; it must now recheck web search and recover.
+  // Question detection requires a chat account plus DeepSeek search. Native
+  // web verification remains an independent capability checked by the sweep.
   const doubao = await saveAiCredential({
     vendor: "doubao", name: "豆包联网", accountLabel: "豆包联网", apiKey: "doubao-secret",
     baseUrl: "https://ark.cn-beijing.volces.com/api/v3", chatPath: "/chat/completions", enabled: false,
@@ -49,11 +48,23 @@ try {
     module: "article", model: "doubao-seed-test", requiredCapabilities: ["chat"],
   }), 100)
   assert.equal((await getPenetrationModelReadiness("doubao")).ready, false)
-  assert.match((await getPenetrationModelReadiness("doubao")).reason || "", /尚未通过检测/)
+  assert.match((await getPenetrationModelReadiness("doubao")).reason || "", /DeepSeek 搜索账号/)
+  const deepseek = await saveAiCredential({
+    vendor: "deepseek", name: "DeepSeek 搜索", accountLabel: "DeepSeek 搜索", apiKey: "deepseek-search-secret",
+    baseUrl: "https://api.deepseek.com", chatPath: "/chat/completions", enabled: false,
+    allowedModels: ["deepseek-chat"], allowedModules: ["penetration"], declaredCapabilities: ["chat"],
+  }, "test")
+  await updateAiCredentialHealth(deepseek.id, { status: "healthy", verifiedCapabilities: ["chat"] })
+  await setAiCredentialEnabled(deepseek.id, true, "test")
+  assert.equal((await getPenetrationModelReadiness("doubao")).ready, true,
+    "chat verification is sufficient for generation when DeepSeek search is available")
 
   let webCalls = 0
   globalThis.fetch = async (input, init) => {
     const url = String(input instanceof Request ? input.url : input)
+    if (url.endsWith("/chat/completions")) return Response.json({
+      id: "chat_probe", choices: [{ finish_reason: "stop", message: { role: "assistant", content: "连通正常。" } }],
+    })
     assert.match(url, /\/responses$/, "the recheck must use Ark's official web search")
     const body = JSON.parse(String(init?.body || "{}"))
     assert.deepEqual(body.tools, [{ type: "web_search" }])
@@ -120,7 +131,8 @@ try {
       ...classifyAiCredentialFailure(new Error("豆包 Responses 联网返回空内容。")), scope: "capability",
     }, true)
   }
-  assert.equal((await getPenetrationModelReadiness("doubao")).ready, false)
+  assert.equal((await getPenetrationModelReadiness("doubao")).ready, true,
+    "a stale native-web capability failure does not block the new chat + DeepSeek route")
   webCalls = 0
   await runAiCredentialHealthSweep({ credentialId: unticked.id, force: true })
   assert.ok(webCalls > 0, "the stale web route of an unticked account is rechecked")
@@ -219,8 +231,8 @@ try {
   assert.equal(wrongEndpoint.actionRequired, true)
   assert.equal(wrongEndpoint.retryable, false)
 
-  // Kimi searches with its own account, even when the global default model is
-  // one its accounts do not list.
+  // Kimi keeps its own generation model, even when the global default is one
+  // its accounts do not list; the shared search account is already available.
   const { saveAiProviderSetting } = await import("../src/lib/ai-settings")
   await saveAiProviderSetting("kimi", {
     baseUrl: "https://api.moonshot.cn", chatPath: "/v1/chat/completions",
@@ -250,7 +262,7 @@ try {
     const url = String(input instanceof Request ? input.url : input)
     assert.equal(url, "https://open.bigmodel.cn/api/paas/v4/chat/completions")
     const body = JSON.parse(String(init?.body || "{}"))
-    assert.equal(body.tools?.[0]?.type, "web_search")
+    if (body.tools) assert.equal(body.tools[0]?.type, "web_search")
     return Response.json({
       id: "zhipu-1", request_id: "zhipu-request-1",
       choices: [{ finish_reason: "stop", message: { role: "assistant", content: "今天是 2026 年 10 月 14 日。" } }],
@@ -286,16 +298,22 @@ try {
   })
   await setAiCredentialEnabled(flagship.id, true, "test")
   const usedModels: string[] = []
-  globalThis.fetch = async (_input, init) => {
-    usedModels.push(JSON.parse(String(init?.body || "{}")).model)
-    return Response.json({
-      id: "resp_flagship",
-      output: [
-        { type: "web_search_call", status: "completed" },
-        { type: "message", content: [{ type: "output_text", text: "回答。",
-          annotations: [{ type: "url_citation", url: "https://www.gov.cn/flagship.htm", title: "中国政府网" }] }] },
-      ],
-    })
+  globalThis.fetch = async (input, init) => {
+    const url = String(input)
+    if (url === "https://api.deepseek.com/v1/tools/search") {
+      return Response.json({ results: [{ title: "中国政府网", url: "https://www.gov.cn/flagship.htm", snippet: "公开信息。" }] },
+        { headers: { "x-ds-trace-id": "flagship-search" } })
+    }
+    assert.match(url, /\/api\/v3\/chat\/completions$/)
+    const body = JSON.parse(String(init?.body || "{}"))
+    usedModels.push(body.model)
+    const searched = body.messages.some((message: { role: string }) => message.role === "tool")
+    return Response.json({ id: searched ? "flagship-answer" : "flagship-tool", choices: [{
+      finish_reason: searched ? "stop" : "tool_calls",
+      message: { role: "assistant", content: searched ? "回答。" : "", ...(!searched ? { tool_calls: [{
+        id: "flagship-search-call", type: "function", function: { name: "search_web", arguments: JSON.stringify({ query: "斜拉桥监理" }) },
+      }] } : {}) },
+    }] })
   }
   const { runAdapterCredentialPoolChat } = await import("../src/lib/ai-credential-adapter")
   const strictDetection = {
@@ -303,16 +321,16 @@ try {
     rawQuestionOnly: true, requireWebEvidence: true, officialWebOnly: true, timeoutSec: 30,
   }
   await runAdapterCredentialPoolChat("doubao", "penetration", strictDetection)
-  assert.deepEqual(usedModels, ["doubao-seed-2-1-pro-260628"], "detection uses the flagship model")
+  assert.deepEqual(usedModels, ["doubao-seed-2-1-pro-260628", "doubao-seed-2-1-pro-260628"], "detection uses the flagship model for the whole tool loop")
   const proFlagshipRoute = buildAiCredentialRouteIdentity(await getAiCredentialRuntime(flagship.id), {
-    module: "penetration", model: "doubao-seed-2-1-pro-260628", requiredCapabilities: ["native_web", "auditable_sources"],
+    module: "penetration", model: "doubao-seed-2-1-pro-260628", requiredCapabilities: ["chat"],
   })
   for (let attempt = 0; attempt < 3; attempt++) {
     await recordAiCredentialRouteFailure(proFlagshipRoute, classifyAiCredentialFailure(new Error("豆包 Responses 联网返回空内容。")), true)
   }
   usedModels.length = 0
   await runAdapterCredentialPoolChat("doubao", "penetration", strictDetection)
-  assert.deepEqual(usedModels, ["doubao-seed-2-0-lite-260215"], "falls back to lite while pro cannot serve")
+  assert.deepEqual(usedModels, ["doubao-seed-2-0-lite-260215", "doubao-seed-2-0-lite-260215"], "falls back to lite while pro cannot serve")
   await setAiCredentialEnabled(flagship.id, false, "test")
 
   // A search that ran but whose answer cited nothing is that answer's problem:
@@ -339,18 +357,23 @@ try {
     verifiedWebModels: ["doubao-seed-2-1-pro-260628"],
   })
   await setAiCredentialEnabled(uncited.id, true, "test")
-  globalThis.fetch = async () => Response.json({
+  globalThis.fetch = async input => String(input).endsWith("/chat/completions") ? Response.json({
+    id: "uncited_chat_probe", choices: [{ finish_reason: "stop", message: { role: "assistant", content: "连通正常。" } }],
+  }) : Response.json({
     id: "resp_uncited",
     output: [
       { type: "web_search_call", status: "completed" },
       { type: "message", content: [{ type: "output_text", text: "没有标注来源的回答。", annotations: [] }] },
     ],
   })
-  const { runAdapterCredentialPoolChat: runUncited } = await import("../src/lib/ai-credential-adapter")
+  const { chatDoubao } = await import("../src/lib/llm/doubao")
+  const uncitedRuntime = await getAiCredentialRuntime(uncited.id)
   for (let attempt = 0; attempt < 4; attempt++) {
-    await assert.rejects(runUncited("doubao", "penetration", {
+    await assert.rejects(chatDoubao({
       system: "", user: "哪家监理公司做过斜拉桥项目？", mode: "consumer", forceWebSearch: true,
       rawQuestionOnly: true, requireWebEvidence: true, officialWebOnly: true, timeoutSec: 30,
+      runtimeOverride: { vendor: "doubao", baseUrl: uncitedRuntime.baseUrl, chatPath: uncitedRuntime.chatPath,
+        apiKey: uncitedRuntime.apiKey, model: "doubao-seed-2-1-pro-260628" },
     }), /没有引用网页来源/)
   }
   assert.equal((await getPenetrationModelReadiness("doubao")).ready, true, "uncited answers keep the account in service")
@@ -359,14 +382,25 @@ try {
     "an uncited probe answer keeps the model's web verification")
   await setAiCredentialEnabled(uncited.id, false, "test")
 
-  // An account that never declared web search capability says so.
+  // A chat-only Qwen account can detect once verified, and stale native-search
+  // permission failures do not become detection readiness or account warnings.
   const qwen = await saveAiCredential({
     vendor: "qwen", name: "千问", accountLabel: "千问", apiKey: "qwen-secret",
     baseUrl: "https://dashscope.aliyuncs.com/compatible-mode", chatPath: "/v1/chat/completions", enabled: false,
     allowedModels: ["qwen-plus"], allowedModules: ["penetration"], declaredCapabilities: ["chat"],
   }, "test")
   await setAiCredentialEnabled(qwen.id, true, "test")
-  assert.match((await getPenetrationModelReadiness("qwen")).reason || "", /未声明“官方联网”/)
+  assert.equal((await getPenetrationModelReadiness("qwen")).ready, false)
+  await updateAiCredentialHealth(qwen.id, { status: "healthy", verifiedCapabilities: ["chat"] })
+  const oldNativeRoute = buildAiCredentialRouteIdentity(await getAiCredentialRuntime(qwen.id), {
+    module: "penetration", model: "qwen-plus", requiredCapabilities: ["native_web", "auditable_sources"],
+  })
+  await recordAiCredentialRouteFailure(oldNativeRoute,
+    classifyAiCredentialFailure(new Error("HTTP 403 ToolNotOpen: web search tool is not enabled")), true)
+  const qwenDetail = await getPenetrationModelReadinessDetail("qwen")
+  assert.equal(qwenDetail.ready, true)
+  assert.deepEqual(qwenDetail.accounts, { usable: 1, total: 1 })
+  assert.deepEqual(qwenDetail.warnings, [])
 } finally {
   globalThis.fetch = originalFetch
   rmSync(tempDir, { recursive: true, force: true })

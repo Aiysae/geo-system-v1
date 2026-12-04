@@ -1,0 +1,31 @@
+import assert from "node:assert/strict"
+import type { GeoPublishTarget } from "../src/lib/workspace-assistant/geo-targets"
+
+const { resolveGeoPublishTargets } = await import("../src/lib/workspace-assistant/geo-targets")
+
+const make = (id: string, name: string, detail = "测试平台 · 已登录"): GeoPublishTarget => ({ id, name, detail, platform: "fixture" })
+const a = make("Account_CA", "官方品牌号"), b = make("Account_B", "品牌专栏"), c = make("Account_C", "品牌专栏", "另一平台 · 已登录")
+const catalog = [a, b, c]
+const choose = (terms: string[], shown?: GeoPublishTarget[]) => resolveGeoPublishTargets(terms, catalog, shown)
+assert.equal(choose(["全选"]).ok, false)
+assert.equal(choose(["第一个"]).ok, false)
+assert.deepEqual(choose(["官方品牌号", "Account_B"]), { ok: true, targets: [a, b] })
+const exactConflict = choose(["品牌专栏"])
+assert.ok(!exactConflict.ok && exactConflict.options.length === 2)
+const partial = choose(["品牌"])
+assert.ok(!partial.ok && partial.options.length === 3)
+const partialWithExact = choose(["Account_B", "官方"])
+assert.ok(!partialWithExact.ok && partialWithExact.options.length === 2)
+assert.equal(choose(["外部账号", a.name]).ok, false)
+assert.deepEqual(choose(["第2个", "第一家", a.name], [c, b]), { ok: true, targets: [b, c, a] })
+assert.deepEqual(choose(["全部"], [c, b]), { ok: true, targets: [c, b] })
+assert.equal(choose(["1"], [{ ...a, name: "账号改名" }]).ok, false)
+assert.equal(choose(["2"], [b, make("foreign", "已经移除")]).ok, false)
+assert.equal(choose(["第三"], [c, b]).ok, false)
+const many = Array.from({ length: 31 }, (_, i) => make(String(i), `测试媒体${i}`))
+const options = resolveGeoPublishTargets([], many)
+assert.ok(!options.ok && options.options.length === 20)
+assert.deepEqual(resolveGeoPublishTargets(["第二十"], many, options.options), { ok: true, targets: [many[19]] })
+assert.deepEqual(resolveGeoPublishTargets(["测试媒体30"], many, options.options), { ok: true, targets: [many[30]] })
+assert.equal(resolveGeoPublishTargets(many.map(x => x.name), many).ok, false)
+console.log("PASS GEO account/news selection, explicit scope, search, ambiguity, multi-select, and stable displayed ordinals")

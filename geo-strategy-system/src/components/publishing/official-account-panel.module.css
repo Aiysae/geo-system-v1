@@ -1,0 +1,59 @@
+.panel { border: 1px solid var(--geo-line); border-radius: 12px; background: #fff; margin-bottom: 24px; color: var(--geo-text); }
+.header { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 18px; border-bottom: 1px solid var(--geo-line); }
+.icon { display: grid; place-items: center; width: 38px; height: 38px; background: #ecf4ff; border-radius: 11px; color: var(--geo-blue-600); }
+.header h2 { font-weight: 650; line-height: 1.4; }
+.header p, .empty, .accounts small, .request small { color: var(--geo-text-secondary); font-size: 13px; }
+.header p { margin-top: 3px; }
+.header .client { display: flex; gap: 8px; align-items: center; margin-left: auto; color: var(--geo-text-secondary); }
+.client span { position: relative; }
+.client span select { width: auto; max-width: 280px; margin: 0; padding: 7px 30px 7px 10px; appearance: none; }
+.client svg { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+.body { padding: 14px 18px; }
+.toolbar, .toolbar > div, .request, .request > div, .accounts li, .rowActions, .remove, .notice { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.toolbar { justify-content: space-between; }
+.toolbar strong { font-size: 15px; }
+.scope { font-size: 12px; line-height: 21px; padding: 0 7px; color: #3a5979; background: #f0f4f8; border-radius: 5px; }
+.panel button.primary { background: var(--geo-blue-600); color: #fff; border-color: var(--geo-blue-600); }
+.panel button.primary:hover:not(:disabled) { background: var(--geo-blue); color: #fff; }
+.body .empty, .panel > .empty { padding: 9px 0 0; }
+.panel > .empty, .panel > .callout { margin: 12px 18px; padding: 0; }
+.request { padding: 10px 14px; margin: 12px 0 0; justify-content: space-between; border-left: 3px solid var(--geo-blue-600); background: #f0f6ff; border-radius: 3px 8px 8px 3px; }
+.request > span, .accounts li > div:first-of-type { min-width: 0; overflow-wrap: anywhere; }
+.request small, .accounts small { display: block; }
+.request a { display: inline-flex; align-items: center; gap: 2px; color: var(--geo-blue-600); font-weight: 600; }
+.accounts { list-style: none; padding: 0; margin: 8px 0 0; }
+.accounts li { min-height: 54px; padding: 9px 0; border-top: 1px solid var(--geo-line); }
+.accounts li > svg { color: var(--geo-blue-600); }
+.accounts .rowActions, .accounts .remove { margin-left: auto; gap: 6px; }
+.accounts button, .request button { min-height: 30px; padding: 5px 9px; font-size: 12px; }
+.notice { color: #18634c; font-size: 13px; margin-bottom: 8px !important; }
+.callout { color: #913c20; font-size: 13px; margin-bottom: 10px; }
+@media(max-width:650px) {
+  .header { padding: 13px; }
+  .header .client { width: 100%; margin: 0; }
+  .client span { flex: 1; }
+  .client span select { max-width: none; width: 100%; }
+  .body { padding: 12px; }
+  .accounts .remove { width: 100%; }
+}
+.manual { margin: 0 18px; border-top: 1px solid var(--geo-line); }
+.manual > div { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.manual div select { max-width: 220px; }
+.manual a { display: inline-flex; align-items: center; gap: 3px; color: var(--geo-blue-600); }
+.manual > small { display: block; margin: 6px 0 13px; }
+
+.providerPane{padding:0 .9rem}
+.providerSwitch{display:flex;gap:.3rem;padding:.35rem 0;border-bottom:1px solid var(--border,#e1e9f4)}
+.providerSwitch button{border:1px solid transparent;border-radius:.45rem;padding:.36rem .72rem;color:inherit;background:transparent;font-size:.78rem;cursor:pointer}
+.providerSwitch button[aria-pressed="true"]{background:#eaf3ff;border-color:#d8e9ff;color:#16499b;font-weight:600}
+.videoForm { display: grid; gap: 12px; margin-block: 12px; padding: 16px; background: #f7faff; border: 1px solid var(--geo-line); border-radius: 10px; }
+.videoForm > strong, .videoForm .confirm, .formActions, .formActions button { display: flex; align-items: center; gap: 8px; }
+.videoForm fieldset { min-width: 0; border: 0; margin: 0; padding: 0; display: grid; gap: 10px; }
+.videoForm label:not(.confirm) { display: grid; gap: 4px; font-size: 13px; }
+.videoForm input[type=file], .videoForm textarea { max-width: 100%; }
+.videoForm input[type=checkbox] { width: auto; margin: 0; }
+.videoForm .confirm { font-size: 13px; }
+.formActions { justify-content: flex-end; }
+.videoLog { border-top: 1px solid var(--geo-line); margin-top: 12px; padding: 10px 0 0; }
+.videoLog summary { cursor: pointer; font-weight: 600; font-size: 13px; }
+.videoLog summary span { margin-left: 4px; color: var(--geo-text-secondary); }

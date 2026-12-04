@@ -29,6 +29,7 @@ import type {
 
 interface Props {
   clientId: string
+  teamId?: string
   materials: ArticleQuestionMaterial[]
   loading: boolean
   loadError?: string
@@ -44,6 +45,7 @@ type DeleteResponse = {
 
 export default function ArticleQuestionMaterialPanel({
   clientId,
+  teamId,
   materials,
   loading,
   loadError,
@@ -99,6 +101,7 @@ export default function ArticleQuestionMaterialPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientId,
+          teamId,
           importBatchId,
           sourceFileName: file.name,
           rows: preview.rows,
@@ -137,7 +140,7 @@ export default function ArticleQuestionMaterialPanel({
       const response = await apiFetch("/api/article-generation/question-materials", {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ clientId, ...args }),
+        body: JSON.stringify({ clientId, teamId, ...args }),
       })
       const result = await readApiJson<DeleteResponse>(response, "文章素材删除")
       if (!response.ok) throw new Error(result.error || "文章素材删除失败")

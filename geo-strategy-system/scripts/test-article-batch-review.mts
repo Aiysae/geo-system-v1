@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { JSDOM } from "jsdom"
 import React from "react"
 import { createRoot } from "react-dom/client"
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime"
 
 const { act } = React
 const dom = new JSDOM("<!doctype html><html><body><div id=\"root\"></div></body></html>", {
@@ -129,6 +130,7 @@ globalThis.fetch = async input => {
 const { default: ArticleBatchWorkspace } = await import("../src/components/article/article-batch-workspace")
 const container = document.getElementById("root")!
 const root = createRoot(container)
+const router = { back() {}, forward() {}, refresh() {}, push() {}, replace() {}, prefetch() {} }
 
 async function waitFor(check: () => boolean, message: string) {
   for (let attempt = 0; attempt < 100; attempt += 1) {
@@ -141,13 +143,13 @@ async function waitFor(check: () => boolean, message: string) {
 }
 
 await act(async () => {
-  root.render(React.createElement(ArticleBatchWorkspace, {
+  root.render(React.createElement(AppRouterContext.Provider, { value: router }, React.createElement(ArticleBatchWorkspace, {
     clientId: "client_review_ui",
     promptTitle: "第三方观察",
     basePayload: { coreQuestion: "测试问题" },
     keywordQuestions: [],
     perArticleCredits: 1,
-  }))
+  })))
 })
 await waitFor(
   () => container.textContent?.includes("下载全部（含待复核）2 篇") === true,

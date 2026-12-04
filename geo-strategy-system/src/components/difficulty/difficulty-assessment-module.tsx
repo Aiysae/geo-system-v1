@@ -1,18 +1,25 @@
 "use client"
 
-import ResultGuide from "@/components/reports/result-guide"
+import "./difficulty-workbench.css"
+import "./decision-view.css"
+import { CustomerPriceSheet } from "./customer-price-sheet"
+import { ReportDecision } from "./report-decision"
+import { WorkTabs, usePanelIds } from "./workbench-chrome"
+import QuestionQuotePanel from "@/components/difficulty/question-quote-panel"
+import { ModuleBadge, ModuleIcon } from "@/components/ui/module-icon"
 
 import { useEffect, useMemo, useRef, useState } from "react"
 import dynamic from "next/dynamic"
 import {
   AlertTriangle,
   Building2,
+  ListChecks,
+  ClipboardList,
   Calculator,
   CheckCircle2,
   CircleDollarSign,
   Clock3,
   FileText,
-  Gauge,
   Globe2,
   History,
   Loader2,
@@ -25,7 +32,7 @@ import {
   UserRound,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent, CardHeader } from "@/components/ui/card"
 import { CreditCostBadge } from "@/components/credits/credit-cost-badge"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -67,6 +74,9 @@ const DifficultyDimensionsRadial = dynamic(
 )
 
 interface Props {
+  audience?: "service"|"customer"
+  viewOnly?:boolean
+  quoteAvailable?:boolean
   client: Client
   onChangeClient: (patch: Partial<Client>) => void
   onExportReport?: (preset: ReportExportPreset) => void
@@ -622,7 +632,20 @@ function createEntry(args: {
   }
 }
 
-export default function DifficultyAssessmentModule({ client, onChangeClient, onExportReport }: Props) {
+export default function DifficultyAssessmentModule(props:Props){
+ const {client}=props
+ // Existing metered jobs must remain observable/cancellable; do not start new assessments from the quotation surface.
+ if(props.audience!=="customer" && !props.viewOnly && client.difficultyJobId)return <DifficultyWorkspace key={client.id} {...props}/>
+ const viewer=props.audience==="customer" || props.quoteAvailable===false
+ return <div className="dq-workspace" key={client.id}>{viewer ? <CustomerPriceSheet clientId={client.id} brand={client.ourBrand||client.name}/> : <QuestionQuotePanel clientId={client.id} viewOnly={props.viewOnly}/>}</div>
+}
+
+function DifficultyWorkspace({ client, onChangeClient, onExportReport,quoteAvailable=true }: Props) {
+  const [questions, setQuestions] = useState(quoteAvailable && !client.difficultyJobId)
+  const [visitedQuote, setVisitedQuote] = useState(quoteAvailable && !client.difficultyJobId)
+  const [reportFull,setReportFull]=useState(false),[reconfigure,setReconfigure]=useState(false)
+  const base = usePanelIds("difficulty")
+  const [confirmDelete, setConfirmDelete] = useState("")
   const subjectType = getClientSubjectType(client)
   const isPerson = subjectType === "person"
   const initialDraft: DifficultyAssessmentDraft = client.difficultyDraft || {
@@ -681,6 +704,7 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
   }
 
   useEffect(() => {
+    if(questions)return
     const controller = new AbortController()
     async function loadModels() {
       try {
@@ -699,7 +723,7 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
     }
     void loadModels()
     return () => controller.abort()
-  }, [])
+  }, [questions])
 
   useEffect(() => {
     const jobId = client.difficultyJobId
@@ -818,7 +842,9 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
   function loadSample() {
     setActiveEntry(null)
     setShowSample(true)
+    setReconfigure(false);setReportFull(false)
     setError(null)
+    goToReport()
   }
 
   async function runAssessment() {
@@ -928,9 +954,11 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
   }
 
   function switchMode(nextMode: DifficultyAssessmentMode) {
+    setConfirmDelete("")
     setMode(nextMode)
     persistDifficultyDraft({ mode: nextMode })
-    setActiveEntry(null)
+    setActiveEntry(history.find(e=>modeForEntry(e)===nextMode)||null)
+    setReconfigure(false);setReportFull(false)
     setShowSample(false)
     setError(null)
   }
@@ -942,60 +970,39 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
     persistDifficultyDraft({ scope: nextScope, city: nextCity })
   }
 
+  const reportTop=useRef<HTMLDivElement>(null)
+  function goToReport(section?: "cost"|"dimensions"|"evidence"|"advice") {
+    requestAnimationFrame(()=>{const node=section?document.getElementById(base+"-report-"+section):reportTop.current
+      if(node){node.focus({preventScroll:true});node.scrollIntoView({block:"start",behavior:"instant"})}})
+  }
+  const current = questions ? "questions" : mode
+  function navigate(key: "industry" | "brand" | "questions") {
+    setQuestions(key === "questions")
+    if (key === "questions") {setVisitedQuote(true); return}
+    if (key !== mode) switchMode(key)
+  }
   return (
-    <div className="min-w-0 space-y-5">
-      <ResultGuide
-        title="难度与投入导读"
-        status={loading ? "测评进行中" : activeEntry ? "已有测评结果" : showSample ? "示例报告" : "待测评"}
-        summary={hasReportToShow ? result.summary : "先了解竞争难度、预计执行周期和成本，再决定本项目的投入与实施范围。"}
-        facts={hasReportToShow ? [
-          { label: "测评难度", value: result.level },
-          { label: "稳定提及周期预估", value: result.stableMentionPeriod },
-          { label: "报告类型", value: activeEntry ? "项目测评" : "演示示例" },
-        ] : []}
-        note={showSample && !activeEntry ? "当前为示例数据，仅用于了解报告结构，不代表本项目的测评结果。" : loading ? "新测评进行中，已有报告仍为此前结果。周期与成本均为评估参考。" : "周期、成本与难度均为评估参考，不代表实际效果或交付承诺。"}
-        nextSteps={hasReportToShow && result.suggestions.length ? result.suggestions.slice(0, 3) : ["确认行业、目标对象与地区范围，再由项目负责人发起测评。", "拿到报告后，结合成本测算与关键洞察确认执行优先级。"]}
-      />
-      <section className="geo-section-panel no-print p-4 sm:p-5">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 pb-3">
-          <div className="flex items-center gap-3">
-            <span className="geo-module-icon">
-              <Gauge className="h-5 w-5 text-white" />
-            </span>
-            <div>
-              <div className="text-sm font-semibold text-slate-900">GEO 难度测评配置</div>
-              <div className="mt-0.5 text-[11px] text-slate-500">调研、对比、评分、复核和报告将连续呈现在下方</div>
-            </div>
-          </div>
-          <div className="geo-segmented w-full grid-cols-2 sm:w-auto sm:min-w-[260px]">
-              <button
-                type="button"
-                onClick={() => switchMode("industry")}
-                className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition ${
-                  mode === "industry"
-                    ? "bg-white text-[#003EB3] shadow-sm"
-                    : "text-slate-500 hover:text-slate-800"
-                }`}
-              >
-                <Globe2 className="h-4 w-4" />
-                行业评估
-              </button>
-              <button
-                type="button"
-                onClick={() => switchMode("brand")}
-                className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition ${
-                  mode === "brand"
-                    ? "bg-white text-[#003EB3] shadow-sm"
-                    : "text-slate-500 hover:text-slate-800"
-                }`}
-              >
-                {isPerson ? <UserRound className="h-4 w-4" /> : <Building2 className="h-4 w-4" />}
-                {isPerson ? "个人 IP 评估" : "品牌评估"}
-              </button>
-          </div>
+    <div className="dq-workspace">
+      <header className="geo-section-panel dq-mast no-print">
+        <div className="dq-mast-top"><div className="dq-brand"><ModuleBadge module="difficulty" size="lg" /><div><h1>难度测评</h1></div></div>
+          <div className="dq-client"><Building2 size={15}/><span>{client.ourBrand || client.name}</span></div>
         </div>
-
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+        <WorkTabs base={base} label="难度测评工作区" value={current} change={navigate} choices={[
+          ...(quoteAvailable?[{key:"questions" as const,label:"逐题评估与报价",icon:<ListChecks size={16}/>}]:[]),
+          {key:"industry",label:"行业评估",icon:<Globe2 size={16}/>,disabled:loading && mode!=="industry"},
+          {key:"brand",label:isPerson?"个人 IP 评估":"品牌评估",icon:isPerson?<UserRound size={16}/>:<Building2 size={16}/>,disabled:loading && mode!=="brand"},
+        ]}/>
+      </header>
+      <div role="tabpanel" tabIndex={0} id={base+"-panel-"+mode} aria-labelledby={base+"-tab-"+mode} hidden={questions} className="dq-overview">
+      {hasReportToShow&&<div className="df-report-wrap" ref={reportTop} tabIndex={-1} role="region" aria-label="测评报告摘要">
+        <ReportDecision result={result} title={reportMode==="industry"?"行业结论":reportIsPerson?"个人 IP 结论":"品牌结论"} sample={!activeEntry}/>
+        <div className="df-report-tools no-print"><button type="button" aria-expanded={reportFull} onClick={()=>setReportFull(v=>!v)}>{reportFull?"收起完整报告":"查看完整报告"}</button><button type="button" aria-expanded={reconfigure} onClick={()=>setReconfigure(v=>!v)}>{reconfigure?"收起测评设置":"调整测评范围"}</button></div></div>}
+      {(!hasReportToShow||reconfigure)&&      <section className="geo-section-panel no-print p-4 sm:p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/70 pb-3">
+          <div className="dq-section-title"><span className="dq-section-icon"><ClipboardList size={18} /></span><div><h2>{mode === "industry" ? "行业测评范围" : isPerson ? "个人 IP 测评范围" : "品牌测评范围"}</h2>
+            <p>{mode === "industry" ? "确定赛道和地区，了解竞争强度与预计投入。" : "选定评估对象，比较同行表现与品牌的可见度。"}</p></div></div>
+        </div>
+        <div className="dq-config-grid grid gap-3 md:grid-cols-2 xl:grid-cols-4">
             <div>
               <Label htmlFor="difficulty-industry">行业/赛道</Label>
               <Input
@@ -1024,20 +1031,6 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
                     placeholder={isPerson ? "输入要评估的人物姓名" : "输入要评估的品牌名"}
                   />
                 </div>
-                <div>
-                  <Label htmlFor="difficulty-website">
-                    {isPerson ? "个人主页/资料" : "官网/资料"}
-                  </Label>
-                  <Input
-                    id="difficulty-website"
-                    value={website}
-                    onChange={event => {
-                      setWebsite(event.target.value)
-                      persistDifficultyDraft({ website: event.target.value })
-                    }}
-                    placeholder={isPerson ? "个人主页、机构资料页或案例链接，可选" : "官网、案例页或资料链接，可选"}
-                  />
-                </div>
               </>
             )}
             <div>
@@ -1053,7 +1046,7 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
                 ))}
               </Select>
             </div>
-            <div>
+            {scope!=="national"&&            <div>
               <Label htmlFor="difficulty-city">
                 {scope === "city" ? "城市/区县" : scope === "province" ? "省份" : scope === "region" ? "跨省区域" : "地区"}
               </Label>
@@ -1064,10 +1057,22 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
                   setCity(event.target.value)
                   persistDifficultyDraft({ city: event.target.value })
                 }}
-                disabled={scope === "national" || loading}
+                disabled={loading}
                 placeholder={scope === "city" ? "如：杭州" : scope === "province" ? "如：浙江省" : scope === "region" ? "如：长三角" : "全国"}
               />
-            </div>
+            </div>}
+
+        </div>
+
+        <details className="mt-4 rounded-lg border border-[#DCE6F2] bg-[#F8FAFD]">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-3 py-2.5">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+            <Calculator className="h-4 w-4 text-[#1677FF]" />
+            更多设置
+          </div>
+          <span className="text-xs text-slate-600">模型、资料及商业参数</span>
+          </summary>
+          <div className="grid gap-3 border-t border-[#E8EEF5] p-3 sm:grid-cols-2 xl:grid-cols-4">
             <div>
               <Label htmlFor="difficulty-model">首选模型</Label>
               <Select
@@ -1088,17 +1093,20 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
                 ))}
               </Select>
             </div>
-        </div>
-
-        <details className="mt-4 rounded-lg border border-[#DCE6F2] bg-[#F8FAFD]">
-          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-3 py-2.5">
-          <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-            <Calculator className="h-4 w-4 text-[#1677FF]" />
-            商业参数（可选，留空由系统联网估算）
-          </div>
-          <span className="text-[10px] text-[#7E91A7]">行业属性、客单价、毛利率、复购次数</span>
-          </summary>
-          <div className="grid gap-3 border-t border-[#E8EEF5] p-3 sm:grid-cols-2 xl:grid-cols-4">
+            {mode==="brand"&&<div>
+                  <Label htmlFor="difficulty-website">
+                    {isPerson ? "个人主页/资料" : "官网/资料"}
+                  </Label>
+                  <Input
+                    id="difficulty-website"
+                    value={website}
+                    onChange={event => {
+                      setWebsite(event.target.value)
+                      persistDifficultyDraft({ website: event.target.value })
+                    }}
+                    placeholder={isPerson ? "个人主页、机构资料页或案例链接，可选" : "官网、案例页或资料链接，可选"}
+                  />
+                </div>}
             <div>
               <Label htmlFor="difficulty-risk-level">行业属性</Label>
               <Select
@@ -1170,7 +1178,7 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
         </details>
 
         {error && (
-          <div className="mt-3 flex gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs leading-relaxed text-red-700">
+          <div role="alert" className="mt-3 flex gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs leading-relaxed text-red-700">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{error}</span>
           </div>
@@ -1198,21 +1206,9 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
             )}
           </div>
         </div>
-      </section>
+      </section>}
 
-      <section className="no-print rounded-lg border border-slate-200 bg-white px-4 py-3 shadow-sm">
-        <div className="mb-2 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
-            <History className="h-4 w-4 text-[#1677FF]" />
-            历史测评
-          </div>
-          <div className="text-[11px] text-slate-400">{history.length} 份报告</div>
-        </div>
-        {history.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-slate-200 px-3 py-4 text-center text-xs text-slate-400">
-            暂无历史报告，先运行一次测评。
-          </div>
-        ) : (
+      {history.length>0&&<details className="geo-section-panel dq-reports df-history no-print"><summary><History size={15}/>历史测评 · {history.length} 份</summary>
           <div className="flex gap-2 overflow-x-auto pb-1">
             {history.map(entry => (
               <div
@@ -1227,6 +1223,7 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
                   onClick={() => {
                     setActiveEntry(entry)
                     setShowSample(false)
+                    setReportFull(false);setReconfigure(false);goToReport()
                   }}
                 >
                   <span className="block truncate font-semibold text-slate-800">{formatEntryTitle(entry)}</span>
@@ -1237,7 +1234,7 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
                 </button>
                 <button
                   type="button"
-                  onClick={() => deleteEntry(entry.id)}
+                  onClick={() => setConfirmDelete(entry.id)}
                   className="rounded-md p-1.5 text-slate-400 transition hover:bg-red-50 hover:text-red-600"
                   aria-label={`删除 ${formatEntryTitle(entry)}`}
                   title="删除报告"
@@ -1247,8 +1244,10 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
               </div>
             ))}
           </div>
-        )}
-      </section>
+        {confirmDelete && history.some(e=>e.id===confirmDelete) && <div className="dq-confirm" role="group" aria-label="确认删除历史报告"><span>删除《{formatEntryTitle(history.find(e=>e.id===confirmDelete)!)}》？此操作不能撤销。</span>
+          <Button size="sm" variant="outline" onClick={()=>setConfirmDelete("")}>保留报告</Button>
+          <Button size="sm" variant="destructive" onClick={()=>{deleteEntry(confirmDelete);setConfirmDelete("")}}>确认删除</Button></div>}
+      </details>}
 
       <div className="min-w-0 space-y-5">
         {loading && (
@@ -1258,7 +1257,7 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
                 <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
                 <span>{progressLabel || "评估正在启动..."}</span>
               </div>
-              <div className="h-2 overflow-hidden rounded-full bg-blue-100" aria-label={`测评进度 ${progressPercent}%`}>
+              <div role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent} className="h-2 overflow-hidden rounded-full bg-blue-100" aria-label={`测评进度 ${progressPercent}%`}>
                 <div
                   className="h-full rounded-full bg-gradient-to-r from-[#1677FF] to-[#00C8FF] transition-[width] duration-500"
                   style={{ width: `${Math.max(2, Math.min(100, progressPercent))}%` }}
@@ -1269,14 +1268,18 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
           </Card>
         )}
 
-        {hasReportToShow ? (
-          <>
+        {hasReportToShow && reportFull ? (
+          <><div className="dq-report-intro">
+          <nav aria-label="报告内导航" className="dq-report-nav no-print">
+            <span>报告目录</span>{([["cost","成本测算"],["dimensions","维度评分"],["evidence","评估依据"],["advice","策略建议"]] as const).map(([key,label])=><button key={key} type="button" onClick={()=>goToReport(key)}>{label}</button>)}
+          </nav>
+        </div>
         <Card className="overflow-hidden">
           <CardHeader className="border-b border-slate-100 pb-5">
             <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
               <div className="min-w-0">
                 <div className="mb-2 flex flex-wrap items-center gap-2">
-                  <span className="rounded-full border border-blue-100 bg-blue-50 px-2.5 py-1 text-[11px] font-medium text-[#1677FF]">
+                  <span className="rounded-full border border-blue-100 bg-blue-50 px-2.5 py-1 text-[11px] font-medium text-[#0958D9]">
                     {activeEntry?.source ?? "示例报告"}
                   </span>
                   <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-500">
@@ -1286,20 +1289,20 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
                     {result.level}
                   </span>
                 </div>
-                <CardTitle className="geo-display-title text-2xl leading-tight text-slate-900 md:text-3xl">
+                <h2 className="geo-display-title text-2xl leading-tight text-slate-900 md:text-3xl">
                   {activeEntry
                     ? formatEntryTitle(activeEntry)
                     : reportIsPerson
                       ? "个人 IP GEO 难度测评示例"
                       : reportMode === "brand" ? "品牌 GEO 难度测评示例" : "GEO 难度测评示例"}
-                </CardTitle>
+                </h2>
                 <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600">
                   {result.summary}
                 </p>
               </div>
               <div className="flex shrink-0 items-end gap-4">
                 <div className="text-right">
-                  <div className="text-[11px] text-slate-400">
+                  <div className="text-xs text-slate-600">
                     {reportIsPerson ? "个人 IP 难度分" : reportMode === "brand" ? "品牌难度分" : "垄断总分"}
                   </div>
                   <div className="geo-data-number text-5xl font-bold text-[#1677FF]">
@@ -1330,7 +1333,7 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
             </div>
           </CardHeader>
           <CardContent className="space-y-6 pt-5">
-            <section className="border-b border-slate-200 pb-6">
+            <section id={base+"-report-cost"} tabIndex={-1} aria-label="执行成本测算" className="border-b border-slate-200 pb-6">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
                   <CircleDollarSign className="h-4 w-4 text-[#1677FF]" />
@@ -1349,9 +1352,9 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
               )}
             </section>
 
-            <section>
+            <section id={base+"-report-dimensions"} tabIndex={-1} aria-label="维度评分" className="dq-dimensions">
               <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-slate-800">
-                <Gauge className="h-4 w-4 text-[#1677FF]" />
+                <ModuleIcon module="difficulty" className="h-4 w-4 text-[#1677FF]" />
                 {dimensions.length}维评分
               </div>
               <DifficultyDimensionsRadial
@@ -1361,7 +1364,7 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
               />
             </section>
 
-            <section>
+            <section tabIndex={-1} id={base+"-report-evidence"} aria-label="评估依据">
               <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-slate-800">
                 <CheckCircle2 className="h-4 w-4 text-[#1677FF]" />
                 评估依据
@@ -1377,7 +1380,7 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
                         </span>
                         <div className="min-w-0">
                           <div className="truncate text-xs font-semibold text-slate-800">{item.title}</div>
-                          <div className="truncate text-[10px] text-slate-400">{stage.desc}</div>
+                          <div className="truncate text-[11px] text-slate-600">{stage.desc}</div>
                         </div>
                       </div>
                       <p className="text-xs leading-5 text-slate-600">{item.summary}</p>
@@ -1394,7 +1397,7 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
               </div>
             </section>
 
-            <section className="grid gap-4 lg:grid-cols-2">
+            <section id={base+"-report-advice"} tabIndex={-1} aria-label="策略建议" className="grid gap-4 lg:grid-cols-2">
               <InsightList title="关键洞察" items={result.insights} />
               <InsightList title="GEO 策略建议" items={result.suggestions} />
             </section>
@@ -1405,8 +1408,8 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
           <summary className="flex cursor-pointer list-none items-center gap-2 px-5 py-4 text-sm font-semibold text-slate-700 transition hover:bg-slate-50">
             <Table2 className="h-4 w-4 text-[#1677FF]" />
             查看评分标准
-            <span className="ml-auto text-[11px] font-normal text-slate-400 group-open:hidden">展开</span>
-            <span className="ml-auto hidden text-[11px] font-normal text-slate-400 group-open:inline">收起</span>
+            <span className="ml-auto text-[11px] font-normal text-slate-600 group-open:hidden">展开</span>
+            <span className="ml-auto hidden text-[11px] font-normal text-slate-600 group-open:inline">收起</span>
           </summary>
           <div className="space-y-4 border-t border-slate-100 px-5 pb-5 pt-4">
             <div className="overflow-x-auto rounded-xl border border-slate-200">
@@ -1463,23 +1466,12 @@ export default function DifficultyAssessmentModule({ client, onChangeClient, onE
         </details>
           </>
         ) : (
-          <Card className="no-print border-dashed border-slate-200 bg-white/80">
-            <CardContent className="flex min-h-[240px] flex-col items-center justify-center px-6 py-10 text-center">
-              <span className="flex h-12 w-12 items-center justify-center rounded-lg bg-blue-50 text-[#1677FF]">
-                <Gauge className="h-6 w-6" />
-              </span>
-              <h2 className="mt-4 text-base font-semibold text-slate-800">尚未生成难度测评报告</h2>
-              <p className="mt-2 max-w-md text-xs leading-6 text-slate-500">
-                填写上方信息并开始评估，完成后将在这里展示难度、周期、预计成本和行动建议。
-              </p>
-              <Button type="button" variant="outline" className="mt-5" onClick={loadSample}>
-                <FileText className="h-4 w-4" />
-                查看示例报告
-              </Button>
-            </CardContent>
-          </Card>
+          null
         )}
       </div>
+      </div>
+      <div hidden role="tabpanel" id={base+"-panel-"+(mode==="industry"?"brand":"industry")} aria-labelledby={base+"-tab-"+(mode==="industry"?"brand":"industry")}/>
+      <div role="tabpanel" tabIndex={0} id={base+"-panel-questions"} aria-labelledby={base+"-tab-questions"} hidden={!questions}>{visitedQuote && <QuestionQuotePanel clientId={client.id}/>}</div>
     </div>
   )
 }
@@ -1499,8 +1491,8 @@ function ContentVolumeCostPanel({ estimate }: { estimate: DifficultyContentCostE
           <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3 text-xs font-semibold text-[#003EB3]">
             <TrendingUp className="h-4 w-4" />
             查看分数与行业系数的测算依据
-            <span className="ml-auto text-[10px] font-normal text-slate-400 group-open:hidden">展开</span>
-            <span className="ml-auto hidden text-[10px] font-normal text-slate-400 group-open:inline">收起</span>
+            <span className="ml-auto text-[10px] font-normal text-slate-600 group-open:hidden">展开</span>
+            <span className="ml-auto hidden text-[10px] font-normal text-slate-600 group-open:inline">收起</span>
           </summary>
           <div className="border-t border-blue-100/80">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-blue-100/80 px-4 py-3">
@@ -1575,11 +1567,11 @@ function ContentVolumeCostPanel({ estimate }: { estimate: DifficultyContentCostE
           <article key={milestone.key} className={`min-w-0 overflow-hidden rounded-lg border p-4 ${stageTones[index]}`}>
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <div className="text-[10px] font-semibold text-[#1677FF]">阶段 {index + 1}</div>
+                <div className="text-[10px] font-semibold text-[#0958D9]">阶段 {index + 1}</div>
                 <h4 className="mt-1 text-sm font-semibold text-slate-900">{milestone.label}</h4>
               </div>
               <div className="shrink-0 text-right">
-                <div className="text-[10px] text-slate-400">累计成本</div>
+                <div className="text-[11px] text-slate-600">累计成本</div>
                 <div className="geo-data-number mt-0.5 text-lg font-bold text-[#0958D9]">
                   {formatMoneyRange(milestone.cumulativeCost)}
                 </div>
@@ -1589,17 +1581,17 @@ function ContentVolumeCostPanel({ estimate }: { estimate: DifficultyContentCostE
 
             <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 border-y border-blue-100/80 py-3 text-xs">
               <div>
-                <div className="text-[10px] text-slate-400">预计周期</div>
+                <div className="text-[11px] text-slate-600">预计周期</div>
                 <div className="mt-0.5 font-semibold text-slate-800">{milestone.days.min}-{milestone.days.max} 天</div>
               </div>
               <div>
-                <div className="text-[10px] text-slate-400">内容总量</div>
+                <div className="text-[11px] text-slate-600">内容总量</div>
                 <div className="mt-0.5 font-semibold text-slate-800">{milestone.contentCount.min}-{milestone.contentCount.max} 条</div>
               </div>
             </div>
 
             <div className="mt-3">
-              <div className="mb-2 flex items-center justify-between text-[10px] text-slate-400">
+              <div className="mb-2 flex items-center justify-between text-[11px] text-slate-600">
                 <span>
                   建议 {milestone.contentCount.recommended} 条
                   {milestone.recommendedCost ? ` · ¥${formatMoney(milestone.recommendedCost)}` : ""}
@@ -1619,8 +1611,8 @@ function ContentVolumeCostPanel({ estimate }: { estimate: DifficultyContentCostE
       <details className="group overflow-hidden rounded-lg border border-slate-200 bg-white">
         <summary className="flex cursor-pointer list-none items-center px-4 py-3 text-xs font-semibold text-slate-700 transition hover:bg-slate-50">
           查看单价与计算说明
-          <span className="ml-auto text-[10px] font-normal text-slate-400 group-open:hidden">展开</span>
-          <span className="ml-auto hidden text-[10px] font-normal text-slate-400 group-open:inline">收起</span>
+          <span className="ml-auto text-[10px] font-normal text-slate-600 group-open:hidden">展开</span>
+          <span className="ml-auto hidden text-[10px] font-normal text-slate-600 group-open:inline">收起</span>
         </summary>
         <div className="border-t border-slate-100">
       {v3 ? (
@@ -1683,7 +1675,7 @@ function CostCount({ label, value }: { label: string; value: number }) {
   return (
     <div className="px-1">
       <div className="geo-data-number text-sm font-bold text-slate-800">{value}</div>
-      <div className="mt-0.5 text-[9px] text-slate-400">{label}</div>
+      <div className="mt-0.5 text-[11px] text-slate-600">{label}</div>
     </div>
   )
 }
@@ -1691,9 +1683,9 @@ function CostCount({ label, value }: { label: string; value: number }) {
 function CostBasis({ label, value, detail }: { label: string; value: string; detail: string }) {
   return (
     <div className="px-4 py-3">
-      <div className="text-[10px] text-slate-400">{label}</div>
+      <div className="text-[11px] text-slate-600">{label}</div>
       <div className="mt-0.5 text-sm font-semibold text-slate-800">{value}</div>
-      <div className="mt-0.5 text-[10px] text-slate-400">{detail}</div>
+      <div className="mt-0.5 text-[11px] text-slate-600">{detail}</div>
     </div>
   )
 }
@@ -1710,7 +1702,7 @@ function CostPhase({ label, value }: { label: string; value: string }) {
 function CostLine({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
-      <div className="text-[11px] text-slate-400">{label}</div>
+      <div className="text-xs text-slate-600">{label}</div>
       <div className="mt-0.5 truncate text-sm font-semibold text-slate-800" title={value}>{value}</div>
     </div>
   )
@@ -1719,7 +1711,7 @@ function CostLine({ label, value }: { label: string; value: string }) {
 function Metric({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-xl border border-slate-200 bg-white px-3 py-2">
-      <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+      <div className="flex items-center gap-1.5 text-xs text-slate-600">
         <Clock3 className="h-3.5 w-3.5" />
         {label}
       </div>

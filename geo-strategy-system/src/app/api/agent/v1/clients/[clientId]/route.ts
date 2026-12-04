@@ -3,6 +3,8 @@ import { AgentApiError, agentError, agentSuccess, assertAgentClientGrant, requir
 import { runWithAgentActor } from "@/lib/agent/actor-context"
 import { hasAgentScope } from "@/lib/agent/scopes"
 import type { AgentScope } from "@/types/agent"
+import type { ClientKnowledgeBase } from "@/types"
+import type { WorkspaceSectionSnapshot } from "@/lib/workspace-sync"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -72,7 +74,11 @@ export async function GET(
         status: response.status,
       })
     }
-    return agentSuccess(body.snapshot, auth.traceId)
+    const snapshot = body.snapshot as WorkspaceSectionSnapshot
+    const knowledge = snapshot.sections.knowledgeBase?.knowledgeBase as ClientKnowledgeBase | undefined
+    // The Agent only needs role metadata; uploaded portrait bytes are for the workspace UI.
+    for (const persona of knowledge?.audiencePersonas || []) delete persona.portraitDataUrl
+    return agentSuccess(snapshot, auth.traceId)
   } catch (error) {
     return agentError(error, traceId)
   }

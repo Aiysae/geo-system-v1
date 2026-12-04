@@ -1,3 +1,4 @@
+import { handlePremiumContentRequest } from "@/lib/premium/content-request"
 import { NextRequest, NextResponse } from "next/server"
 import { getAiProviderRuntimeSetting } from "@/lib/ai-settings"
 import { runAdapterCredentialPoolChat } from "@/lib/ai-credential-adapter"
@@ -319,6 +320,9 @@ async function handler(req: NextRequest) {
         || "不限地域",
       ),
     )
+
+    const premium = await handlePremiumContentRequest(req, body, "keywordStrategy")
+    if (premium) return premium
 
     const aiConfig = await getAiProviderRuntimeSetting("doubao")
     const timeoutSec = Math.min(aiConfig.timeout || 300, 240)

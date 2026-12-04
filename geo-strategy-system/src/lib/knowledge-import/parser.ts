@@ -61,8 +61,15 @@ function extensionOf(name: string): string {
   return path.extname(name).toLowerCase()
 }
 
+function checkTextLength(name: string, length: number): void {
+  if (length > MAX_FILE_TEXT_CHARS) {
+    throw new Error(`${name} 的可提取文本超过 90,000 字符，请拆分后再导入`)
+  }
+}
+
 function textChunks(name: string, text: string, locatorPrefix = ""): KnowledgeExtractionPayloadFile[] {
-  const source = cleanText(text).slice(0, MAX_FILE_TEXT_CHARS)
+  const source = cleanText(text)
+  checkTextLength(name, source.length)
   if (!source) return []
   const chunks: KnowledgeExtractionPayloadFile[] = []
   for (let offset = 0; offset < source.length; offset += MAX_CHUNK_CHARS) {
@@ -97,19 +104,25 @@ async function parseWorkbook(buffer: Buffer, name: string): Promise<{
   sheetNames: string[]
 }> {
   const sheets = await readXlsxFile(buffer)
+  if (sheets.length > 30) throw new Error(`${name} 超过 30 个工作表，请拆分后再导入`)
   const payloadFiles: KnowledgeExtractionPayloadFile[] = []
   const sheetNames: string[] = []
-  for (const sheet of sheets.slice(0, 30)) {
+  let textLength = 0
+  for (const sheet of sheets) {
     const sheetName = cleanName(sheet.sheet || `Sheet${sheetNames.length + 1}`)
     sheetNames.push(sheetName)
-    const rows = sheet.data.slice(0, 3_000)
+    if (sheet.data.length > 3_000) throw new Error(`${name} 的工作表「${sheetName}」超过 3,000 行，请拆分后再导入`)
+    const rows = sheet.data
       .map((row, index) => {
         const values = row.map(formatCell)
         return values.some(Boolean) ? `第${index + 1}行\t${values.join("\t")}` : ""
       })
       .filter(Boolean)
     if (rows.length === 0) continue
-    payloadFiles.push(...textChunks(name, rows.join("\n"), `工作表「${sheetName}」`))
+    const text = rows.join("\n")
+    textLength += cleanText(text).length
+    checkTextLength(name, textLength)
+    payloadFiles.push(...textChunks(name, text, `工作表「${sheetName}」`))
   }
   if (payloadFiles.length === 0) throw new Error("Excel 表格没有可提取的数据")
   return { payloadFiles, sheetNames }
@@ -118,7 +131,8 @@ async function parseWorkbook(buffer: Buffer, name: string): Promise<{
 function parseCsv(buffer: Buffer, name: string): KnowledgeExtractionPayloadFile[] {
   const decoded = decodeText(buffer)
   const parsed = Papa.parse<string[]>(decoded, { skipEmptyLines: "greedy" })
-  const rows = (parsed.data || []).slice(0, 5_000)
+  if (parsed.data.length > 5_000) throw new Error(`${name} 超过 5,000 行，请拆分后再导入`)
+  const rows = (parsed.data || [])
     .map((row, index) => `第${index + 1}行\t${row.map(formatCell).join("\t")}`)
   if (rows.length === 0) throw new Error("CSV 文件没有可提取的数据")
   return textChunks(name, rows.join("\n"), "CSV 数据行")
@@ -141,15 +155,22 @@ async function parsePdf(buffer: Buffer, name: string): Promise<{
   payloadFiles: KnowledgeExtractionPayloadFile[]
   pageCount: number
 }> {
-  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs")
+  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.min.mjs")
+  // Register the bundled Node worker; its default relative import points outside
+  // the emitted Next.js chunk after bundling.
+  await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs")
   const loadingTask = pdfjs.getDocument({
     data: new Uint8Array(buffer),
     useSystemFonts: true,
   })
   try {
     const document = await loadingTask.promise
-    const pageCount = Math.min(document.numPages, MAX_PDF_PAGES)
+    if (document.numPages > MAX_PDF_PAGES) {
+      throw new Error(`${name} 共 ${document.numPages} 页，超过 80 页上限，请拆分后再导入`)
+    }
+    const pageCount = document.numPages
     const payloadFiles: KnowledgeExtractionPayloadFile[] = []
+    let textLength = 0
     for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
       const page = await document.getPage(pageNumber)
       const textContent = await page.getTextContent()
@@ -157,7 +178,9 @@ async function parsePdf(buffer: Buffer, name: string): Promise<{
         .map(item => "str" in item ? String(item.str || "") : "")
         .filter(Boolean)
         .join(" ")
-      if (cleanText(text).length >= 20) {
+      if (cleanText(text)) {
+        textLength += cleanText(text).length
+        checkTextLength(name, textLength)
         payloadFiles.push(...textChunks(name, text, `第 ${pageNumber} 页`))
       }
     }

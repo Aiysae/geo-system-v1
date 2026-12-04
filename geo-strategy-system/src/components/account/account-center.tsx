@@ -14,22 +14,13 @@ import {
   ArrowRight,
   BadgeCheck,
   BellRing,
-  Bot,
-  BookOpenCheck,
-  BriefcaseBusiness,
-  Building2,
   Check,
   ChevronRight,
   CircleDollarSign,
-  CircleHelp,
   Crown,
-  FileClock,
-  FileText,
   Gem,
   History,
-  Handshake,
   KeyRound,
-  LayoutDashboard,
   Loader2,
   LockKeyhole,
   Mail,
@@ -38,15 +29,11 @@ import {
   Plus,
   ReceiptText,
   Search,
-  Settings,
-  ShieldCheck,
-  Sparkles,
   Trash2,
   UserRound,
-  UsersRound,
-  WalletCards,
   X,
 } from "lucide-react"
+import { MODULE_ICONS, ModuleBadge, ModuleIcon, type ModuleKey, type ModuleIconComponent } from "@/components/ui/module-icon"
 import { InvoiceSupportButton } from "@/components/billing/invoice-support-button"
 import { ClientAccountDialog } from "@/components/accounts/client-account-dialog"
 import { ClientKnowledgeBaseDialog } from "@/components/knowledge/client-knowledge-base-dialog"
@@ -149,13 +136,13 @@ type Props = {
   }>
 }
 
-const TABS: Array<{ id: AccountTab; label: string; icon: typeof LayoutDashboard }> = [
-  { id: "overview", label: "概览", icon: LayoutDashboard },
-  { id: "clients", label: "我的客户", icon: BriefcaseBusiness },
-  { id: "teams", label: "团队协作", icon: UsersRound },
-  { id: "commerce", label: "账单与权益", icon: WalletCards },
-  { id: "reports", label: "历史成果", icon: FileClock },
-  { id: "settings", label: "账号设置", icon: Settings },
+const TABS: Array<{ id: AccountTab; label: string; icon: ModuleIconComponent }> = [
+  { id: "overview", label: "概览", icon: MODULE_ICONS.overview },
+  { id: "clients", label: "我的客户", icon: MODULE_ICONS.brand },
+  { id: "teams", label: "团队协作", icon: MODULE_ICONS.team },
+  { id: "commerce", label: "账单与权益", icon: MODULE_ICONS.quota },
+  { id: "reports", label: "历史成果", icon: MODULE_ICONS.reports },
+  { id: "settings", label: "账号设置", icon: MODULE_ICONS.settings },
 ]
 
 const VALID_TABS = new Set<AccountTab>(TABS.map(tab => tab.id))
@@ -218,6 +205,7 @@ export function AccountCenter(props: Props) {
           <div className="flex min-w-0 items-center gap-3">
             <Image
               src="/brand/shitu-lockup-transparent-v2.png"
+              unoptimized
               alt="势途 GEO"
               width={150}
               height={45}
@@ -230,12 +218,12 @@ export function AccountCenter(props: Props) {
           <div className="flex items-center gap-2">
             <UserNotificationCenter />
             <Link href="/account/agents" className="hidden h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 transition hover:border-[#69B1FF] hover:text-[#0958D9] sm:inline-flex">
-              <Bot className="h-4 w-4" />
+              <ModuleIcon module="agent" className="h-4 w-4" />
               Agent 接入
             </Link>
             {props.isAdmin ? (
               <Link href="/admin" className="hidden h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 transition hover:border-[#69B1FF] hover:text-[#0958D9] sm:inline-flex">
-                <ShieldCheck className="h-4 w-4" />
+                <ModuleIcon module="admin" className="h-4 w-4" />
                 管理后台
               </Link>
             ) : null}
@@ -260,7 +248,7 @@ export function AccountCenter(props: Props) {
               </span>
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="truncate text-xl font-bold sm:text-2xl">{currentUser.name}</h1>
+                  <h1 className="geo-display-title truncate text-xl font-bold sm:text-2xl">{currentUser.name}</h1>
                   <span className="inline-flex items-center gap-1 rounded-md bg-white/14 px-2 py-1 text-[10px] font-semibold ring-1 ring-white/25">
                     <BadgeCheck className="h-3.5 w-3.5" />
                     {props.isAdmin ? "管理员" : membershipTierLabel(props.membership.tier)}
@@ -359,16 +347,17 @@ function OverviewTab(props: Props & {
             <h2 className="text-sm font-bold text-slate-900">常用入口</h2>
             <p className="mt-1 text-xs text-slate-500">从账号到业务数据，一处进入。</p>
           </div>
-          <Sparkles className="h-5 w-5 text-[#00AEEA]" />
+          <ModuleIcon module="overview" className="h-5 w-5 text-[#00AEEA]" />
         </div>
         <div className="grid divide-y divide-slate-100 sm:grid-cols-2 sm:divide-x sm:divide-y-0">
-          <QuickAction icon={BookOpenCheck} title="新手体验教程" detail="无需等待，快速熟悉完整产出" href="/workspace/tutorial?manual=1" color="cyan" />
-          <QuickAction icon={BriefcaseBusiness} title="客户资料" detail={`${props.clients.length} 个客户档案`} onClick={() => props.onSelectTab("clients")} color="blue" />
-          <QuickAction icon={FileClock} title="历史成果" detail="检测、调研、诊断与专业报告" onClick={() => props.onSelectTab("reports")} color="violet" />
-          <QuickAction icon={ReceiptText} title="账单与权益" detail={`${props.unlimitedCredits ? "无限" : props.credits.total} 可用积分`} onClick={() => props.onSelectTab("commerce")} color="amber" />
-          <QuickAction icon={Bot} title="Agent 接入" detail="连接 Codex、Claude 或 Cursor" href="/account/agents" color="blue" />
-          <QuickAction icon={CircleHelp} title="使用说明" detail="按模块查看操作方法与常见问题" href="/help" color="violet" />
-          <QuickAction icon={Settings} title="账号设置" detail="修改名称、邮箱和密码" onClick={() => props.onSelectTab("settings")} color="cyan" />
+          <QuickAction module="help" title="新手体验教程" detail="无需等待，快速熟悉完整产出" href="/workspace/tutorial?manual=1" />
+          <QuickAction module="brand" title="客户资料" detail={`${props.clients.length} 个客户档案`} onClick={() => props.onSelectTab("clients")} />
+          <QuickAction module="reports" title="历史成果" detail="检测、调研、诊断与专业报告" onClick={() => props.onSelectTab("reports")} />
+          <QuickAction module="quota" title="账单与权益" detail={`${props.unlimitedCredits ? "无限" : props.credits.total} 可用积分`} onClick={() => props.onSelectTab("commerce")} />
+          <QuickAction module="agent" title="Agent 接入" detail="连接 Codex、Claude 或 Cursor" href="/account/agents" />
+          {props.access.mode === "standard" && <QuickAction module="quota" title="品牌额度与运营" detail="官网、员工名片与媒体投放" href="/account/premium" />}
+          <QuickAction module="help" title="使用说明" detail="按模块查看操作方法与常见问题" href="/help" />
+          <QuickAction module="settings" title="账号设置" detail="修改名称、邮箱和密码" onClick={() => props.onSelectTab("settings")} />
         </div>
       </section>
 
@@ -407,17 +396,17 @@ function OverviewTab(props: Props & {
   )
 }
 
-function QuickAction({ icon: Icon, title, detail, href, onClick, color }: {
-  icon: typeof BookOpenCheck
+function QuickAction({ icon: Icon, module, title, detail, href, onClick }: {
+  icon?: ModuleIconComponent
+  module?: ModuleKey
   title: string
   detail: string
   href?: string
   onClick?: () => void
-  color: "cyan" | "blue" | "violet" | "amber"
 }) {
   const className = "group flex min-h-24 items-center gap-3 px-5 py-4 text-left transition hover:bg-[#F4FAFF]"
   const content = <>
-    <span className={cn("flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ring-1", color === "cyan" && "bg-cyan-50 text-cyan-600 ring-cyan-200", color === "blue" && "bg-blue-50 text-[#1677FF] ring-blue-200", color === "violet" && "bg-violet-50 text-violet-600 ring-violet-200", color === "amber" && "bg-amber-50 text-amber-600 ring-amber-200")}><Icon className="h-5 w-5" /></span>
+    <span className="shrink-0">{module ? <ModuleBadge module={module} size="md" /> : Icon ? <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-slate-600"><Icon className="h-5 w-5" aria-hidden="true" /></span> : null}</span>
     <span className="min-w-0 flex-1"><span className="block text-sm font-semibold text-slate-900">{title}</span><span className="mt-1 block truncate text-xs text-slate-500">{detail}</span></span>
     <ChevronRight className="h-4 w-4 text-slate-300 transition group-hover:translate-x-0.5 group-hover:text-[#1677FF]" />
   </>
@@ -432,18 +421,17 @@ function CommerceTab(props: Props & {
     id: CommerceView
     label: string
     detail: string
-    icon: typeof WalletCards
+    module: ModuleKey
   }> = [
-    { id: "billing", label: "积分与账单", detail: "充值、流水与发票", icon: WalletCards },
-    { id: "vip", label: "VIP 权益", detail: "等级、权益与升级进度", icon: Crown },
-    { id: "services", label: "官方代运营", detail: "全链路交付项目", icon: Handshake },
+    { id: "billing", label: "积分与账单", detail: "充值、流水与发票", module: "quota" },
+    { id: "vip", label: "VIP 权益", detail: "等级、权益与升级进度", module: "quota" },
+    { id: "services", label: "官方代运营", detail: "全链路交付项目", module: "services" },
   ]
 
   return (
     <div className="space-y-4">
       <section className="grid gap-px overflow-hidden rounded-lg border border-[#D8E7F7] bg-[#D8E7F7] shadow-sm sm:grid-cols-3">
         {views.map(view => {
-          const Icon = view.icon
           const selected = props.activeView === view.id
           return (
             <button
@@ -456,14 +444,7 @@ function CommerceTab(props: Props & {
               )}
               aria-pressed={selected}
             >
-              <span className={cn(
-                "flex h-10 w-10 shrink-0 items-center justify-center rounded-lg ring-1",
-                selected
-                  ? "bg-gradient-to-br from-[#1677FF] to-[#00AEEA] text-white ring-blue-300"
-                  : "bg-slate-50 text-slate-500 ring-slate-200",
-              )}>
-                <Icon className="h-5 w-5" />
-              </span>
+              <ModuleBadge module={view.module} size="md" />
               <span className="min-w-0">
                 <span className="block text-xs font-bold">{view.label}</span>
                 <span className="mt-1 block text-[10px] text-slate-500">{view.detail}</span>
@@ -622,7 +603,7 @@ function ClientsTab({ userId, access, clients, setClients }: {
             <input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索客户、品牌或行业" className="h-9 w-full rounded-lg border border-slate-200 bg-slate-50 pl-9 pr-3 text-xs outline-none transition focus:border-[#69B1FF] focus:bg-white focus:ring-2 focus:ring-blue-100" />
           </label>
           {access.canCreateClients ? (
-            <button type="button" onClick={() => setShowCreate(value => !value)} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[#1677FF] px-3 text-xs font-semibold text-white transition hover:bg-[#0958D9]">
+            <button type="button" aria-label={showCreate ? "关闭新建客户" : "新建客户"} onClick={() => setShowCreate(value => !value)} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[#1677FF] px-3 text-xs font-semibold text-white transition hover:bg-[#0958D9]">
               {showCreate ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
               <span className="hidden sm:inline">新建客户</span>
             </button>
@@ -647,7 +628,7 @@ function ClientsTab({ userId, access, clients, setClients }: {
       {message ? <div className="border-b border-slate-100 bg-slate-50 px-5 py-2 text-xs text-slate-600" role="status">{message}</div> : null}
       {filtered.length === 0 ? (
         <div className="px-5 py-14 text-center">
-          <Building2 className="mx-auto h-9 w-9 text-slate-300" />
+          <ModuleIcon module="brand" className="mx-auto h-9 w-9 text-slate-300" />
           <p className="mt-3 text-sm font-semibold text-slate-600">{query ? "没有匹配的客户" : "还没有客户档案"}</p>
           <p className="mt-1 text-xs text-slate-400">{access.canCreateClients ? "新建第一个客户后即可进入工作台。" : "当前账号只显示已授权的客户。"}</p>
         </div>
@@ -656,9 +637,7 @@ function ClientsTab({ userId, access, clients, setClients }: {
           {filtered.map(client => (
             <article key={client.accessRef} className="group flex flex-col gap-3 px-4 py-4 transition hover:bg-[#F6FBFF] sm:flex-row sm:items-center sm:px-5">
               <button type="button" onClick={() => openClient(client)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
-                <span className={cn("flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ring-1", client.subjectType === "person" ? "bg-violet-50 text-violet-600 ring-violet-200" : "bg-blue-50 text-[#1677FF] ring-blue-200")}>
-                  {client.subjectType === "person" ? <UserRound className="h-5 w-5" /> : <Building2 className="h-5 w-5" />}
-                </span>
+                {client.subjectType === "person" ? <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-violet-50 text-violet-600 ring-1 ring-violet-200"><UserRound className="h-5 w-5" /></span> : <ModuleBadge module="brand" size="md" />}
                 <span className="min-w-0 flex-1">
                   <span className="flex flex-wrap items-center gap-2">
                     <span className="truncate text-sm font-semibold text-slate-900">{client.name}</span>
@@ -691,12 +670,12 @@ function ClientsTab({ userId, access, clients, setClients }: {
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <button type="button" onClick={() => setKnowledgeClient(client)} className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-blue-200 bg-blue-50 px-2.5 text-[11px] font-semibold text-[#0958D9] transition hover:bg-blue-100">
-                    <BookOpenCheck className="h-3.5 w-3.5" />
+                    <ModuleIcon module="knowledge" className="h-3.5 w-3.5" />
                     资料库
                   </button>
                   {client.canManageClientAccount ? (
                     <button type="button" onClick={() => setAccountClient(client)} className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-cyan-200 bg-cyan-50 px-2.5 text-[11px] font-semibold text-cyan-700 transition hover:bg-cyan-100">
-                      <UsersRound className="h-3.5 w-3.5" />
+                      <ModuleIcon module="accounts" className="h-3.5 w-3.5" />
                       {client.clientAccount ? "管理账号" : "创建账号"}
                     </button>
                   ) : null}
@@ -744,7 +723,7 @@ function BillingTab(props: Props) {
     <div className="space-y-4">
       <section className="grid gap-px overflow-hidden rounded-lg border border-[#D8E7F7] bg-[#D8E7F7] shadow-sm sm:grid-cols-3">
         <div className="bg-white px-5 py-4">
-          <div className="flex items-center gap-2 text-xs font-medium text-slate-500"><WalletCards className="h-4 w-4 text-[#1677FF]" />可用积分</div>
+          <div className="flex items-center gap-2 text-xs font-medium text-slate-500"><ModuleIcon module="quota" className="h-4 w-4 text-[#1677FF]" />可用积分</div>
           <div className="mt-2 font-mono text-2xl font-bold text-slate-950">{props.unlimitedCredits ? "无限" : props.credits.total}</div>
           {props.credits.monthly > 0 ? <p className="mt-1 text-[11px] text-slate-400">含本月专属额度 {props.credits.monthly}</p> : null}
         </div>
@@ -820,13 +799,13 @@ function ReportsTab({ clients, onOpen }: { clients: ClientSummary[]; onOpen: () 
       <section className="overflow-hidden rounded-lg border border-[#D8E7F7] bg-white shadow-sm">
         <div className="bg-[linear-gradient(120deg,#001D66,#0958D9_56%,#00AEEA)] px-5 py-5 text-white">
           <div className="flex items-center justify-between gap-4">
-            <div><div className="text-[10px] font-semibold text-cyan-100/75">RESULT ARCHIVE</div><h2 className="mt-1 text-lg font-bold">历史成果中心</h2><p className="mt-2 text-xs leading-5 text-cyan-50/75">查看渗透率检测、联网调研、AI 诊断、难度测评与已生成的专业 PDF。</p></div>
-            <FileText className="h-10 w-10 shrink-0 text-cyan-100/80" />
+            <div><div className="text-[10px] font-semibold text-cyan-100/75">RESULT ARCHIVE</div><h2 className="geo-display-title mt-1 text-lg font-bold">历史成果中心</h2><p className="mt-2 text-xs leading-5 text-cyan-50/75">查看渗透率检测、联网调研、AI 诊断、难度测评与已生成的专业 PDF。</p></div>
+            <ModuleIcon module="reports" className="h-10 w-10 shrink-0 text-cyan-100/80" />
           </div>
         </div>
         <div className="px-5 py-5">
           <button type="button" onClick={onOpen} className="inline-flex h-10 items-center gap-2 rounded-lg bg-gradient-to-r from-[#1677FF] to-[#00AEEA] px-4 text-xs font-semibold text-white shadow-sm shadow-blue-500/20 transition hover:brightness-105">
-            <FileClock className="h-4 w-4" />
+            <ModuleIcon module="reports" className="h-4 w-4" />
             打开完整历史成果中心
           </button>
           <p className="mt-3 text-xs leading-5 text-slate-500">可按客户、报告类型、状态和日期筛选，并支持在线预览、下载和删除。</p>
@@ -835,9 +814,9 @@ function ReportsTab({ clients, onOpen }: { clients: ClientSummary[]; onOpen: () 
       <section className="rounded-lg border border-[#D8E7F7] bg-white shadow-sm">
         <div className="border-b border-slate-100 px-5 py-4"><h2 className="text-sm font-bold text-slate-900">报告覆盖客户</h2><p className="mt-1 text-xs text-slate-500">共 {clients.length} 个客户档案</p></div>
         <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto">
-          {clients.length === 0 ? <EmptyLine icon={Building2} title="暂无客户档案" /> : clients.map(client => (
+          {clients.length === 0 ? <EmptyLine icon={MODULE_ICONS.brand} title="暂无客户档案" /> : clients.map(client => (
             <button key={client.id} type="button" onClick={onOpen} className="flex w-full items-center gap-3 px-5 py-3 text-left transition hover:bg-[#F5FAFF]">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-[#1677FF] ring-1 ring-blue-100">{client.subjectType === "person" ? <UserRound className="h-4 w-4" /> : <Building2 className="h-4 w-4" />}</span>
+              {client.subjectType === "person" ? <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-[#1677FF] ring-1 ring-blue-100"><UserRound className="h-4 w-4" /></span> : <ModuleBadge module="brand" size="sm" />}
               <span className="min-w-0 flex-1"><span className="block truncate text-xs font-semibold text-slate-800">{client.name}</span><span className="mt-0.5 block truncate text-[10px] text-slate-400">{client.industry || "待完善行业"}</span></span>
               <ChevronRight className="h-4 w-4 text-slate-300" />
             </button>
@@ -868,7 +847,7 @@ function VipTab({ membership, whiteLabelCredits, progress }: {
             {(membership.tier === "free" ? FREE_MEMBERSHIP_BENEFITS : membershipLevelForTier(membership.tier)?.benefits || []).map(item => <div key={item} className="flex items-start gap-2 text-xs leading-5 text-slate-600"><Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />{item}</div>)}
             {membership.active ? <div className="flex items-start gap-2 text-xs leading-5 text-slate-600"><Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />白标专业报告按 {whiteLabelCredits} 积分/份使用</div> : null}
           </div>
-          <div className="mt-5 flex flex-wrap items-center gap-3"><RechargeButton /><Link href="/account?tab=clients" className={cn("inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#B7DBFF] bg-[#F0F7FF] px-3 text-xs font-semibold text-[#0958D9]", membership.clientAccountLimit === 0 && "pointer-events-none opacity-50")}><UsersRound className="h-4 w-4" />前往我的客户</Link></div>
+          <div className="mt-5 flex flex-wrap items-center gap-3"><RechargeButton /><Link href="/account?tab=clients" className={cn("inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#B7DBFF] bg-[#F0F7FF] px-3 text-xs font-semibold text-[#0958D9]", membership.clientAccountLimit === 0 && "pointer-events-none opacity-50")}><ModuleIcon module="brand" className="h-4 w-4" />前往我的客户</Link></div>
         </div>
       </section>
 
@@ -1095,7 +1074,7 @@ function NotificationSettingRow({
   )
 }
 
-function SettingHeading({ icon: Icon, title, detail }: { icon: typeof Settings; title: string; detail: string }) {
+function SettingHeading({ icon: Icon, title, detail }: { icon: ModuleIconComponent; title: string; detail: string }) {
   return <div className="bg-[#F5FAFF] p-5"><span className="flex h-9 w-9 items-center justify-center rounded-lg bg-white text-[#1677FF] shadow-sm ring-1 ring-[#D8E7F7]"><Icon className="h-4 w-4" /></span><h2 className="mt-3 text-sm font-bold text-slate-900">{title}</h2><p className="mt-1 text-xs leading-5 text-slate-500">{detail}</p></div>
 }
 
@@ -1103,7 +1082,7 @@ function Field({ label, className, children }: { label: string; className?: stri
   return <label className={cn("block", className)}><span className="mb-1.5 block text-[11px] font-semibold text-slate-600">{label}</span>{children}</label>
 }
 
-function EmptyLine({ icon: Icon, title }: { icon: typeof FileText; title: string }) {
+function EmptyLine({ icon: Icon, title }: { icon: ModuleIconComponent; title: string }) {
   return <div className="flex flex-col items-center justify-center px-5 py-10 text-center"><Icon className="h-8 w-8 text-slate-300" /><p className="mt-2 text-xs font-medium text-slate-500">{title}</p></div>
 }
 

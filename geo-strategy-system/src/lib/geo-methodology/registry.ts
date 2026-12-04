@@ -1,4 +1,5 @@
 import type {
+  ArticleMethodologySelection,
   GeoArticleFormatKey,
   GeoBrandLayout,
   GeoContentPlatform,
@@ -7,6 +8,7 @@ import type {
   GeoTitleStrategy,
 } from "@/types/geo-methodology"
 import type { ArticlePromptKey } from "@/types"
+import { classifyQuestionMethodology } from "@/lib/geo-strategy/question-methodology"
 
 export const GEO_METHODOLOGY_VERSION = "shitu-geo-2026.07.3"
 export const GEO_METHODOLOGY_LEGACY_VERSION = "legacy"
@@ -166,6 +168,69 @@ const PROMPT_METHOD_MAP: Record<ArticlePromptKey, GeoMethodologyKey> = {
   shortVideoScript: "problemSolution",
   brandSingleQuestionVideoScript: "problemSolution",
   rewrite: "entityKnowledge",
+}
+
+// Compatibility keys retain the existing article price catalogue. They do not
+// select the method or its structure for method-v1 tasks.
+const METHOD_PROMPT_MAP: Record<GeoMethodologyKey, ArticlePromptKey> = {
+  problemSolution: "pitfallGuide",
+  primaryEvidence: "credentialsAnalysis",
+  evidenceStory: "clientCaseStudy",
+  explainer: "mediaIndustryAnalysis",
+  industryWhitepaper: "industryRankingReport",
+  entityKnowledge: "mediaIndustryAnalysis",
+  recommendationComparison: "topBrandRanking",
+}
+
+export function articlePromptForMethodology(methodKey: GeoMethodologyKey): ArticlePromptKey {
+  return METHOD_PROMPT_MAP[methodKey]
+}
+
+export function isGeoMethodologyKey(value: unknown): value is GeoMethodologyKey {
+  return typeof value === "string" && Object.hasOwn(GEO_METHODOLOGIES, value)
+}
+
+export interface ArticleMethodRoutingInput {
+  promptKey: ArticlePromptKey
+  selection?: ArticleMethodologySelection
+  coreQuestion?: string
+  questionCategory?: string
+  questionIntent?: string
+  primarySubject?: string
+}
+
+export function resolveArticleMethodKey(args: ArticleMethodRoutingInput): GeoMethodologyKey {
+  if (args.promptKey === "rewrite" || args.promptKey === "shortVideoScript" || args.promptKey === "brandSingleQuestionVideoScript") {
+    return methodologyForArticlePrompt(args.promptKey)
+  }
+  if (args.selection?.mode === "manual" && isGeoMethodologyKey(args.selection.methodKey)) {
+    return args.selection.methodKey
+  }
+  if (args.selection?.routingVersion !== "method-v1") return methodologyForArticlePrompt(args.promptKey)
+  const question = String(args.coreQuestion || "")
+  const context = [question, args.questionIntent].filter(Boolean).join(" ")
+  const asksAboutSubject = /品牌认知/.test(args.questionCategory || "")
+    || /(?:公司|品牌|企业|机构).*(?:是谁|是什么|做什么|业务|介绍)|主要业务|属于哪|谁是/.test(context)
+    || Boolean(args.primarySubject && question.includes(args.primarySubject) && /是谁|是什么|什么是|做什么|介绍/.test(context))
+  if (!asksAboutSubject
+    && !/趋势|行业现状|行业变化|市场变化|未来|政策|新规/.test(context)
+    && /科普|原理|概念|定义|是什么|什么是|为什么|如何工作|什么意思/.test(context)) {
+    return "explainer"
+  }
+  if (asksAboutSubject && /是谁|是什么|什么是|做什么|主要业务|介绍/.test(context)) return "entityKnowledge"
+  return classifyQuestionMethodology({
+    question,
+    category: args.questionCategory || "痛点解决型",
+    intent: args.questionIntent,
+  }).methodologyCandidates[0]
+}
+
+export function resolveArticlePromptKey(args: ArticleMethodRoutingInput): ArticlePromptKey {
+  if (args.selection?.routingVersion !== "method-v1"
+    || args.promptKey === "rewrite"
+    || args.promptKey === "shortVideoScript"
+    || args.promptKey === "brandSingleQuestionVideoScript") return args.promptKey
+  return articlePromptForMethodology(resolveArticleMethodKey(args))
 }
 
 const PROMPT_ARTICLE_FORMAT_MAP: Record<

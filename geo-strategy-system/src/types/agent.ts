@@ -76,6 +76,82 @@ export type AgentAuditRecord = {
 }
 
 export type AgentActionName =
+  | "brand.vocabulary.list"
+  | "brand.vocabulary.import"
+  | "brand.vocabulary.export"
+  | "office.list"
+  | "office.card.save"
+  | "office.presentation.create"
+  | "office.meeting.create"
+  | "office.job.get"
+  | "office.file.download"
+  | "office.file.delete"
+  | "site.domain.bind"
+  | "site.domain.verify"
+  | "site.domain.remove"
+  | "site.lead.update"
+  | "site.satellites.list"
+  | "site.satellites.sync"
+  | "site.images.match"
+  | "site.settings.get"
+  | "site.settings.save"
+  | "workflow.preview"
+  | "workflow.create"
+  | "workflow.list"
+  | "workflow.get"
+  | "workflow.pause"
+  | "workflow.resume"
+  | "workflow.cancel"
+  | "image-text.list"
+  | "image-text.run"
+  | "image-text.get"
+  | "image-text.update"
+  | "image-text.cancel"
+  | "image-text.retry"
+  | "image-text.image.run"
+  | "image-text.render"
+  | "image-text.publish"
+  | "premium.balance.get"
+  | "site.get"
+  | "site.builder.get"
+  | "site.builder.prepare"
+  | "site.builder.generate"
+  | "site.builder.edit"
+  | "site.builder.publish"
+  | "site.article.create"
+  | "site.article.generate"
+  | "site.article.manage"
+  | "site.deployment.get"
+  | "site.deployment.run"
+  | "media.catalog.list"
+  | "media.order.list"
+  | "media.order.get"
+  | "media.order.create"
+  | "media.order.accept"
+  | "media.receipt.record"
+  | "publishing.production.list"
+  | "publishing.production.import"
+  | "penetration.history.list"
+  | "penetration.history.get"
+  | "penetration.history.delete"
+  | "penetration.share.list"
+  | "penetration.share.create"
+  | "penetration.share.delete"
+  | "penetration.exclusions.update"
+  | "penetration.rerun.decide"
+  | "article.batch.retry"
+  | "article.batch.restart"
+  | "video.list"
+  | "video.run"
+  | "video.get"
+  | "video.update"
+  | "video.delete"
+  | "video.image.run"
+  | "publishing.local.read"
+  | "publishing.local.run"
+  | "publishing.local.asset.upload"
+  | "publishing.local.asset.import"
+
   | "penetration.run"
   | "penetration.questions.generate"
   | "penetration.brands.reanalyze"
@@ -155,6 +231,13 @@ export type AgentAccessEligibility = {
   maxActiveTokens: number
   maxRateLimitPerMinute: number
   allowedPresets: AgentScopePreset[]
+}
+
+// In-process workspace actions need the actor, scoped grants and trace, without API credentials.
+export type AgentActionContext = {
+  userId: string
+  traceId: string
+  token: Pick<AgentTokenRecord, "id" | "scopes" | "clientMode" | "clientGrants">
 }
 
 export type AgentAuthContext = {

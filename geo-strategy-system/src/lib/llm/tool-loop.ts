@@ -53,7 +53,7 @@ function timeoutMs(args: ToolLoopArgs): number {
   return (args.timeoutSec && args.timeoutSec > 0 ? args.timeoutSec : 300) * 1000
 }
 
-function messageText(content: unknown): string {
+export function messageText(content: unknown): string {
   if (typeof content === "string") return content
   if (Array.isArray(content)) {
     return content

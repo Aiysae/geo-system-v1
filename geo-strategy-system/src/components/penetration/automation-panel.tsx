@@ -1,9 +1,12 @@
 "use client"
 
+import { shanghaiDateOnly as shanghaiToday } from "@/lib/penetration/automation-time"
+
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { createPortal } from "react-dom"
 import {
   BellRing,
+  Check,
   CheckSquare2,
   CalendarClock,
   Clock3,
@@ -18,7 +21,7 @@ import {
   X,
 } from "lucide-react"
 import { apiFetch, readApiJson } from "@/lib/api-fetch"
-import { MODEL_LABELS } from "@/lib/model-labels"
+import { ModelIdentity } from "@/components/model-identity"
 import { estimateFeatureCredits } from "@/lib/pricing"
 import type {
   PenetrationAutomationExecution,
@@ -65,15 +68,6 @@ function questionOptions(
     question,
     intent: intentByQuestion.get(question.trim()),
   }))
-}
-
-function shanghaiToday(): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date())
 }
 
 function defaultForm(client: Client): FormState {
@@ -528,16 +522,16 @@ export default function PenetrationAutomationPanel({
                   <section className="rounded-lg border border-slate-200 bg-white px-4 py-3">
                     <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
                       <div>
-                        <h3 className="text-xs font-semibold text-slate-900">检测模型</h3>
+                        <h3 className="text-base font-semibold text-slate-900">检测模型</h3>
                         <p className="mt-1 text-[11px] text-slate-500">固定模型口径；任一模型暂不可用时先重试，不静默换模型</p>
                       </div>
-                      <span className="text-[11px] font-semibold text-[#0958D9]">{estimatedSlots} 次联网检测 · 预计 {estimatedCredits} 积分</span>
+                      <span className="text-sm font-semibold tabular-nums text-[#0958D9]">{estimatedSlots} 次联网检测 · 预计 {estimatedCredits} 积分</span>
                     </div>
-                    <div className="grid gap-2 sm:grid-cols-3">
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                       {ALL_MODELS.map(model => {
                         const readiness = modelReadiness[model]
                         const selected = form.models.includes(model)
-                        return <button key={model} type="button" onClick={() => canManage && toggleModel(model)} disabled={!canManage} title={readiness?.reason} className={`flex min-h-11 items-center justify-between gap-2 rounded-md border px-3 py-2 text-left transition ${selected ? "border-[#69B1FF] bg-[#EAF5FF] text-[#0958D9]" : "border-slate-200 bg-white text-slate-600"} disabled:cursor-default`}><span className="text-xs font-semibold">{MODEL_LABELS[model]}</span><span className={`h-2 w-2 shrink-0 rounded-full ${readiness?.ready ? "bg-emerald-500" : readiness ? "bg-amber-400" : "bg-slate-300"}`} /></button>
+                        return <button key={model} type="button" onClick={() => canManage && toggleModel(model)} disabled={!canManage} aria-pressed={selected} title={readiness?.reason} className={`flex min-h-11 items-center justify-between gap-2 rounded-md border px-3 py-2 text-left transition ${selected ? "border-[#69B1FF] bg-[#EAF5FF] text-[#0958D9]" : "border-slate-200 bg-white text-slate-600"} disabled:cursor-default`}><span className="min-w-0"><ModelIdentity model={model} size="sm" className="text-sm font-semibold" /><span className="mt-1 block text-xs text-slate-600">{readiness?.ready ? "可用" : readiness ? "待就绪" : "状态待检查"}</span></span>{selected && <Check aria-hidden="true" className="h-4 w-4 shrink-0" />}</button>
                       })}
                     </div>
                   </section>

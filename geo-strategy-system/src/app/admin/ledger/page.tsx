@@ -62,7 +62,7 @@ export default async function AdminLedgerPage() {
           <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-50 ring-1 ring-rose-200">
             <ShieldCheck className="h-7 w-7 text-rose-500" />
           </div>
-          <h1 className="text-lg font-bold text-slate-900">无权限访问</h1>
+          <h1 className="geo-display-title text-lg font-bold text-slate-900">无权限访问</h1>
           <p className="mt-2 text-sm leading-relaxed text-slate-500">
             该页面仅限管理员访问。如认为是配置问题，请检查管理员配置。
           </p>

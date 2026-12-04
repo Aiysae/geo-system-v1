@@ -51,6 +51,12 @@ for (const file of files) {
     console.log(`[SKIP] ${reason}`)
     continue
   }
+  if (file === "test-mobile-answer-dialog.mts" && !process.env.COZE_REPO_DIR && !process.env.COZE_TEST_ARTIFACT_DIR) {
+    const reason = `${file}: requires the separate Coze checkout and output directory (COZE_REPO_DIR, COZE_TEST_ARTIFACT_DIR)`
+    skipped.push(reason)
+    console.log(`[SKIP] ${reason}`)
+    continue
+  }
   const commands = Object.entries(scripts)
     .filter(([, command]) => command.split(/\s+/).includes(`scripts/${file}`))
   if (commands.length !== 1) {

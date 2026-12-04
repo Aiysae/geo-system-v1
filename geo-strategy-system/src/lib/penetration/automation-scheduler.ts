@@ -152,7 +152,7 @@ async function currentClient(schedule: PenetrationAutomationSchedule): Promise<C
     .find(item => item.client.id === schedule.clientId)?.client || null
 }
 
-async function estimateScheduledCredits(schedule: PenetrationAutomationSchedule): Promise<number> {
+export async function estimateScheduledCredits(schedule: PenetrationAutomationSchedule): Promise<number> {
   if (schedule.detectionConfig) {
     return estimateFeatureCredits("penetrationSlot", schedule.detectionConfig.slotCount)
   }

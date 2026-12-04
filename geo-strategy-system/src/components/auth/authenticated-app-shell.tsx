@@ -15,6 +15,8 @@ import type { OnboardingSummary } from "@/types/onboarding"
 import { toUserFacingError } from "@/lib/user-facing-errors"
 import type { WorkspaceNavigationTarget } from "@/lib/workspace-navigation"
 
+export type InitialWorkspaceSession = { user: PublicUser; access: WorkspaceAccountAccess; isAdmin: boolean }
+
 type AuthState = "checking" | "authenticated" | "error"
 
 export type WorkspaceSession = {
@@ -29,11 +31,13 @@ export type WorkspaceSession = {
 
 export function AuthenticatedAppShell({
   initialNavigation,
+  initialSession,
 }: {
   initialNavigation?: WorkspaceNavigationTarget
+  initialSession?: InitialWorkspaceSession
 }) {
   return (
-    <WorkspaceSessionGate initialNavigation={initialNavigation}>
+    <WorkspaceSessionGate key={`${initialSession?.user.id || ""}:${initialNavigation?.teamId || ""}:${initialNavigation?.clientId || ""}`} initialNavigation={initialNavigation} initialSession={initialSession}>
       {({ user, access, notifiers }) => (
         <AppShell
           userId={user.id}
@@ -52,21 +56,23 @@ export function AuthenticatedAppShell({
 // then renders the page with the notifiers its header shows.
 export function WorkspaceSessionGate({
   initialNavigation,
+  initialSession,
   redirectPath = "/workspace",
-  launchOnboarding = true,
+  launchOnboarding = false,
   children,
 }: {
   initialNavigation?: WorkspaceNavigationTarget
+  initialSession?: InitialWorkspaceSession
   redirectPath?: string
-  /** Send first-time users to the tutorial, as /workspace does. */
+  /** Explicit opt-in for flows that start the guided tutorial. */
   launchOnboarding?: boolean
   children: (session: WorkspaceSession) => ReactNode
 }) {
-  const [state, setState] = useState<AuthState>("checking")
+  const [state, setState] = useState<AuthState>(initialSession ? "authenticated" : "checking")
   const [message, setMessage] = useState("")
-  const [user, setUser] = useState<PublicUser | null>(null)
-  const [access, setAccess] = useState<WorkspaceAccountAccess | null>(null)
-  const [isAdmin, setIsAdmin] = useState(false)
+  const [user, setUser] = useState<PublicUser | null>(initialSession?.user ?? null)
+  const [access, setAccess] = useState<WorkspaceAccountAccess | null>(initialSession?.access ?? null)
+  const [isAdmin, setIsAdmin] = useState(initialSession?.isAdmin ?? false)
   const { refresh } = useCredits()
 
   useEffect(() => {
@@ -120,6 +126,7 @@ export function WorkspaceSessionGate({
             && resolvedAccess.status === "suspended"
           if (
             launchOnboarding
+            && !clientId
             && body.onboarding?.autoLaunch
             && !body.user.mustChangePassword
             && !accountIsSuspended
@@ -168,7 +175,7 @@ export function WorkspaceSessionGate({
             <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-lg bg-[#EAF5FF] text-[#0958D9] ring-1 ring-[#B7DBFF]">
               <LockKeyhole className="h-7 w-7" />
             </span>
-            <h1 className="mt-5 text-xl font-semibold text-slate-900">请先设置自己的登录密码</h1>
+            <h1 className="geo-display-title mt-5 text-xl font-semibold text-slate-900">请先设置自己的登录密码</h1>
             <p className="mt-3 text-sm leading-7 text-slate-500">
               当前使用的是主账号生成的临时密码。请通过 {user.email} 接收验证码并设置新密码，完成后再进入客户工作台。
             </p>
@@ -189,7 +196,7 @@ export function WorkspaceSessionGate({
             <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-xl bg-amber-50 text-amber-600 ring-1 ring-amber-200">
               <LockKeyhole className="h-7 w-7" />
             </span>
-            <h1 className="mt-5 text-xl font-semibold text-slate-900">客户专属账号已暂停</h1>
+            <h1 className="geo-display-title mt-5 text-xl font-semibold text-slate-900">客户专属账号已暂停</h1>
             <p className="mt-3 text-sm leading-7 text-slate-500">
               当前账号关联的「{access.clientName || "客户面板"}」已暂停使用。历史数据不会删除，请联系管理员恢复授权。
             </p>

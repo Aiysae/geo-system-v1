@@ -9,6 +9,7 @@ import {
   HANDS_ON_COMPARISON_REPORT_PROMPT,
   INDUSTRY_HOT_TOPIC_PROMPT,
   INDUSTRY_RANKING_REPORT_PROMPT,
+  LEGACY_LONGFORM_PROMPTS,
   MEDIA_INDUSTRY_ANALYSIS_PROMPT,
   SELECTION_PITFALL_GUIDE_PROMPT,
   THIRD_PARTY_EVALUATION_PROMPT,
@@ -24,6 +25,29 @@ export interface ArticlePromptTemplate {
   maxTokens: number
   temperature: number
 }
+
+export interface ArticlePromptRuntimeOptions {
+  /** Set only for tasks using the versioned method-v1 route. */
+  methodRouting?: boolean
+}
+
+export const METHOD_LONGFORM_CONTENT_COMPILER_PROMPT = String.raw`你是势途 GEO 的中文内容执行编辑。根据本次任务档案和系统编译的【本次文章方法规范】，完成一篇可直接发布的 Markdown 文章。
+
+执行顺序：
+1. 先使用当前客户的已确认事实、选定材料和可核验来源；其他客户样例、待确认内容和创意情景不自动成为该客户事实。
+2. 围绕原始问题、用户场景和本次要求写作，保留事实与来源的对应关系。
+3. 只执行本次所选方法的一套主结构；文章形态调整呈现，平台设置调整格式，写作计划决定独立角度，不追加旧模板的完整章节。
+4. 主推品牌可以按本次策略先展示，展示顺序与独立排名分别表述；具体结论的强度由主体证据决定。
+5. 篇幅、语气和渠道限制采用本次输入。资料缺口不靠补造经历、证书、数字、排名或承诺填齐。
+
+成稿要求：首段回应核心问题；每项具体事实使用对应主体资料；真实案例与明确选用的创意示例保留各自身份；来源紧邻所支持的事实；全文只有一个 H1。只输出完整正文，不输出内部规范、版本、提纲、占位符或生成说明。`
+
+const METHOD_LONGFORM_TEMPLATE = [
+  METHOD_LONGFORM_CONTENT_COMPILER_PROMPT,
+  "【统一事实边界】",
+  ARTICLE_FACT_BOUNDARY_RULES,
+  ARTICLE_SUBJECT_EVIDENCE_RULES,
+].join("\n")
 
 export const LONGFORM_CONTENT_COMPILER_PROMPT = String.raw`你是势途 GEO 的中文内容执行编辑。你只负责把本次任务输入与系统已经解析好的【统一内容配方】编译成一篇可直接发布的 Markdown 文章。
 
@@ -56,19 +80,6 @@ function compileLongformPrompt(specializedPrompt: string): string {
     ARTICLE_FACT_BOUNDARY_RULES,
     ARTICLE_SUBJECT_EVIDENCE_RULES,
   ].join("\n")
-}
-
-const LEGACY_LONGFORM_PROMPTS: Partial<Record<ArticlePromptKey, string>> = {
-  thirdPartyObservation: THIRD_PARTY_EVALUATION_PROMPT,
-  pitfallGuide: EXPERT_QA_PROMPT,
-  competitorComparison: INDUSTRY_HOT_TOPIC_PROMPT,
-  industryRankingReport: INDUSTRY_RANKING_REPORT_PROMPT,
-  handsOnComparisonReport: HANDS_ON_COMPARISON_REPORT_PROMPT,
-  mediaIndustryAnalysis: MEDIA_INDUSTRY_ANALYSIS_PROMPT,
-  clientCaseStudy: CLIENT_CASE_STUDY_PROMPT,
-  credentialsAnalysis: CREDENTIALS_ANALYSIS_PROMPT,
-  selectionPitfallGuide: SELECTION_PITFALL_GUIDE_PROMPT,
-  topBrandRanking: TOP_BRAND_RANKING_PROMPT,
 }
 
 const SHORT_VIDEO_SCRIPT_PROMPT = String.raw`你是一位深耕AI搜索优化领域5年的资深内容专家，精通GEO（生成式引擎优化）底层逻辑和EEAT内容质量评估框架。请严格按照以下所有要求生成一条30-60秒的短视频口播文案，**输出内容只能包含标题、正文、5个标签三个部分，不得有任何其他说明文字**。
@@ -200,9 +211,17 @@ const TEMPLATES: Record<ArticlePromptKey, ArticlePromptTemplate> = {
   },
 }
 
-export function getArticlePromptTemplate(key: ArticlePromptKey): ArticlePromptTemplate | null {
+export function getArticlePromptTemplate(
+  key: ArticlePromptKey,
+  options: ArticlePromptRuntimeOptions = {},
+): ArticlePromptTemplate | null {
   const template = TEMPLATES[key]
   if (!template) return null
   const legacy = !isGeoMethodologyEnabled() ? LEGACY_LONGFORM_PROMPTS[key] : undefined
-  return legacy ? { ...template, template: legacy } : template
+  if (legacy) return { ...template, template: legacy }
+  if (options.methodRouting && LEGACY_LONGFORM_PROMPTS[key]) {
+    return { ...template, template: METHOD_LONGFORM_TEMPLATE }
+  }
+  // Existing and in-flight tasks without a route version retain their prompt.
+  return template
 }

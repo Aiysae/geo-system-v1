@@ -12,7 +12,6 @@ import {
   listAiGatewayProvidersPublic,
 } from "@/lib/ai-gateways"
 import { listAiProviderPublicSettings, migrateLegacyAiProviderSecrets } from "@/lib/ai-settings"
-import { AiCredentialPoolManager } from "./ai-credential-pool-manager"
 import { AiModelCenter } from "./ai-model-center"
 import { GlobalExcludedSubjects } from "./global-excluded-subjects"
 import { getGlobalExcludedSubjects } from "@/lib/penetration/excluded-subjects"
@@ -28,7 +27,7 @@ export default async function AdminAiModelsPage() {
       <div className="flex min-h-screen items-center justify-center geo-saturated-bg px-4">
         <div className="w-full max-w-md rounded-2xl bg-white p-8 text-center shadow-xl ring-1 ring-slate-200">
           <ShieldCheck className="mx-auto h-8 w-8 text-rose-500" />
-          <h1 className="mt-4 text-lg font-bold text-slate-900">无权限访问</h1>
+          <h1 className="geo-display-title mt-4 text-lg font-bold text-slate-900">无权限访问</h1>
           <p className="mt-2 text-sm text-slate-500">该页面仅限管理员访问。</p>
         </div>
       </div>
@@ -53,17 +52,20 @@ export default async function AdminAiModelsPage() {
         active="ai-models"
       />
       <main className="mx-auto max-w-7xl px-4 py-6 md:px-8 md:py-8">
-        <AiCredentialPoolManager
-          credentials={credentials}
-          routeHealth={routeHealth}
-        />
-        <GlobalExcludedSubjects initial={excludedSubjects} />
         <AiModelCenter
           officialPresets={AI_OFFICIAL_PRESETS}
           relayPresets={AI_RELAY_PRESETS}
           connections={connections}
           legacySettings={legacySettings}
+          credentials={credentials}
+          routeHealth={routeHealth}
         />
+        <details className="mt-6 rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
+          <summary className="cursor-pointer text-sm font-semibold text-slate-700">疑问句检测 · 全局排除名单</summary>
+          <div className="mt-4">
+            <GlobalExcludedSubjects initial={excludedSubjects} />
+          </div>
+        </details>
       </main>
       <SiteFooter />
     </div>

@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld("shituDesktop", Object.freeze({
   isDesktop: true,
   platform: process.platform,
   getInfo: () => ipcRenderer.invoke("desktop:get-info"),
+  openOfficialAuthorization: url => ipcRenderer.invoke("desktop:open-official-authorization", url),
   notify: payload => ipcRenderer.invoke("desktop:notify", payload),
   setBadgeCount: count => ipcRenderer.invoke("desktop:set-badge", count),
   openDesktopCenter: tab => ipcRenderer.invoke("desktop:open-center", tab),

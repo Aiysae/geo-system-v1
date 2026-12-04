@@ -88,12 +88,11 @@ export default function PenetrationDonut({ rate, mentions, totalSlots }: Props) 
 
       <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
           <div className="geo-data-number text-4xl font-bold text-[#003EB3]">
-          {pct}%
+          {totalSlots > 0 ? `${pct}%` : "—"}
         </div>
         <div className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-slate-500">
           <span className="h-1.5 w-1.5 rounded-full bg-[#00C8FF]"></span>
-          <span className="tabular-nums font-medium text-slate-700">{mentions}</span>
-          <span className="text-slate-400">/ {totalSlots} 次提及</span>
+          {totalSlots > 0 ? <span className="tabular-nums text-slate-600">{mentions} / {totalSlots} 条有效回答提及</span> : <span>暂无有效回答</span>}
         </div>
       </div>
     </div>
