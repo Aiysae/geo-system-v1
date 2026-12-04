@@ -28,10 +28,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+      - name: Fetch exact GEO source without touching unrelated gitlinks
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=$(mktemp -d)
+          trap 'rm -rf "$src"' EXIT
+          git init --quiet --bare "$src"
+          git -C "$src" fetch --quiet --no-tags --no-recurse-submodules --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          test "$(git -C "$src" rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git -C "$src" archive FETCH_HEAD geo-strategy-system | tar -xf -
 
       - name: Set up Node.js
         uses: actions/setup-node@v4

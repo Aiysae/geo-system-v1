@@ -18,7 +18,16 @@ jobs:
       run:
         working-directory: geo-strategy-system/desktop
     steps:
-      - uses: actions/checkout@v4
+      - name: Fetch exact GEO source without touching unrelated gitlinks
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=$(mktemp -d)
+          trap 'rm -rf "$src"' EXIT
+          git init --quiet --bare "$src"
+          git -C "$src" fetch --quiet --no-tags --no-recurse-submodules --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          test "$(git -C "$src" rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git -C "$src" archive FETCH_HEAD geo-strategy-system | tar -xf -
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -104,7 +113,16 @@ jobs:
       contents: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Fetch exact GEO source without touching unrelated gitlinks
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=$(mktemp -d)
+          trap 'rm -rf "$src"' EXIT
+          git init --quiet --bare "$src"
+          git -C "$src" fetch --quiet --no-tags --no-recurse-submodules --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          test "$(git -C "$src" rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git -C "$src" archive FETCH_HEAD geo-strategy-system | tar -xf -
       - uses: actions/setup-node@v4
         with:
           node-version: 24
