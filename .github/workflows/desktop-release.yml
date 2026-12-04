@@ -28,7 +28,7 @@ jobs:
           git init --quiet --bare "$src"
           git -C "$src" fetch --quiet --no-tags --no-recurse-submodules --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
           test "$(git -C "$src" rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-          git -C "$src" archive FETCH_HEAD geo-strategy-system | tar -xf -
+          git -C "$src" archive FETCH_HEAD geo-strategy-system .github/workflows | tar -xf -
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -124,7 +124,7 @@ jobs:
           git init --quiet --bare "$src"
           git -C "$src" fetch --quiet --no-tags --no-recurse-submodules --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
           test "$(git -C "$src" rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
-          git -C "$src" archive FETCH_HEAD geo-strategy-system | tar -xf -
+          git -C "$src" archive FETCH_HEAD geo-strategy-system .github/workflows | tar -xf -
       - uses: actions/setup-node@v4
         with:
           node-version: 24
