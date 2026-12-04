@@ -103,8 +103,21 @@ if [[ "$MODE" == official-ga ]]; then
     }).catch(()=>{process.exitCode=2})'
 fi
 
-env -i "${PUBLIC_ENV[@]}" GEO_LOW_MEMORY_BUILD=1 NODE_OPTIONS=--max-old-space-size=3072 \
-  GEO_SKIP_BUILD_TYPECHECK=1 KV_BACKEND=file GEO_LOCAL_PUBLISHING=0 npm run build -- --webpack
+if [[ "$MODE" == prepare && -n "${CI_RELEASE_SHA:-}" ]]; then
+  node - <<'JS'
+const fs=require("node:fs"),crypto=require("node:crypto");
+const m=JSON.parse(fs.readFileSync(".next/geo-ci-prepare.json", "utf8"));
+const lockSha=crypto.createHash("sha256").update(fs.readFileSync("package-lock.json")).digest("hex");
+if(m.sourceSha!==process.env.CI_RELEASE_SHA || m.lockSha!==lockSha || m.platform!==process.platform || m.arch!==process.arch) {
+  console.error("Prepared CI artifact does not match the requested source, lock or host platform.");
+  process.exit(2);
+}
+JS
+  echo "Using the exact CI build for isolated ECS preparation; production builds never use this fixture artifact."
+else
+  env -i "${PUBLIC_ENV[@]}" GEO_LOW_MEMORY_BUILD=1 NODE_OPTIONS=--max-old-space-size=3072 \
+    GEO_SKIP_BUILD_TYPECHECK=1 KV_BACKEND=file GEO_LOCAL_PUBLISHING=0 npm run build -- --webpack
+fi
 env -i "${PUBLIC_ENV[@]}" node deploy/ecs/probe-build.cjs "$STAGE"
 echo "Stage ready: no changes have been made to the running release."
 if [[ "$MODE" == prepare ]]; then

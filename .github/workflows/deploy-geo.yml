@@ -77,13 +77,19 @@ jobs:
           npm test
 
       - name: Build and probe the production Web artifact without credentials
-        if: ${{ github.event_name == 'push' || inputs.release_mode != 'prepare' }}
         working-directory: geo-strategy-system
         run: |
           set -euo pipefail
           NEXT_TELEMETRY_DISABLED=1 GEO_LOW_MEMORY_BUILD=1 NODE_OPTIONS=--max-old-space-size=3072 \
             GEO_SKIP_BUILD_TYPECHECK=1 KV_BACKEND=file GEO_LOCAL_PUBLISHING=0 npm run build -- --webpack
           node deploy/ecs/probe-build.cjs "$PWD"
+          node - <<'JS'
+          const fs=require("node:fs"),crypto=require("node:crypto");
+          const sourceSha=process.env.GITHUB_SHA;
+          if (!/^[a-f0-9]{40}$/.test(sourceSha)) process.exit(2);
+          fs.writeFileSync(".next/geo-ci-prepare.json",JSON.stringify({sourceSha,platform:process.platform,arch:process.arch,
+            lockSha:crypto.createHash("sha256").update(fs.readFileSync("package-lock.json")).digest("hex")}));
+          JS
 
       - name: Upload source to isolated ECS release
         if: ${{ github.event_name == 'workflow_dispatch' && (inputs.release_mode == 'prepare' || inputs.release_mode == 'callback-bootstrap' || inputs.release_mode == 'official-ga') }}
@@ -93,6 +99,7 @@ jobs:
           ECS_SSH_KEY: ${{ secrets.ECS_SSH_KEY }}
           ECS_SSH_PORT: ${{ secrets.ECS_SSH_PORT }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          GEO_RELEASE_MODE: ${{ inputs.release_mode }}
         run: |
           set -euo pipefail
           for required in ECS_HOST ECS_USER ECS_SSH_KEY; do
@@ -173,6 +180,12 @@ jobs:
             exit 1
           fi
 
+          if [ "$GEO_RELEASE_MODE" = prepare ]; then
+            test -s geo-strategy-system/.next/geo-ci-prepare.json
+            rsync -az --timeout=90 --exclude 'cache/' -e "$SSH_RSYNC" \
+              geo-strategy-system/.next "$ECS_USER@$ECS_HOST:$REMOTE_APP_DIR/"
+          fi
+
       - name: Build or activate the vetted ECS release
         if: ${{ github.event_name == 'workflow_dispatch' && (inputs.release_mode == 'prepare' || inputs.release_mode == 'callback-bootstrap' || inputs.release_mode == 'official-ga') }}
         env:
@@ -192,6 +205,7 @@ jobs:
           printf -v DEPLOY_PATH_Q '%q' "$DEPLOY_PATH"
           printf -v RELEASE_ID_Q '%q' "$RELEASE_ID"
           printf -v RELEASE_MODE_Q '%q' "$GEO_RELEASE_MODE"
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
 
           ssh \
             -i "$KEY_FILE" \
@@ -202,7 +216,7 @@ jobs:
             -o ServerAliveInterval=15 \
             -o ServerAliveCountMax=2 \
             "$ECS_USER@$ECS_HOST" \
-            "DEPLOY_PATH=$DEPLOY_PATH_Q RELEASE_ID=$RELEASE_ID_Q RELEASE_MODE=$RELEASE_MODE_Q bash -s" <<'REMOTE_SCRIPT'
+            "DEPLOY_PATH=$DEPLOY_PATH_Q RELEASE_ID=$RELEASE_ID_Q RELEASE_MODE=$RELEASE_MODE_Q CI_RELEASE_SHA=$GITHUB_SHA bash -s" <<'REMOTE_SCRIPT'
             set -euo pipefail
             APP="${DEPLOY_PATH%/}/.geo-releases/$RELEASE_ID"
             exec bash "$APP/deploy/ecs/ship-web.sh" "$DEPLOY_PATH" "$RELEASE_ID" "$RELEASE_MODE"
