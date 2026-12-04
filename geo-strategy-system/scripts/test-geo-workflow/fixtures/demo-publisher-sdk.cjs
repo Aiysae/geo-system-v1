@@ -36,7 +36,13 @@ module.exports={logger:{},PubConfig:{},Cloud:{
   async checkAuditStatus(platform,cfg,task,remoteId){
     const r=await call(platform,list);
     const row=ok(r)&&r.body.data?.list?.find(item=>String(item.articleId)===String(remoteId));
-    return row?.status==='2'?{auditStatus:4}:row?.status==='64'?{auditStatus:0}:{};
+    if(row?.status==='2')return {auditStatus:4};
+    if(row?.status!=='64')return {};
+    // The GEO stage requires a receipt URL as well as a published status.
+    // This local URL identifies the published row that the simulator just read.
+    const receipt=new URL(list,process.env.LOCAL_PUBLISHER_FIXTURE_URL);
+    receipt.searchParams.set('fixture_receipt',String(row.articleId));
+    return {auditStatus:0,openUrl:receipt.href};
   },
   async pushLocalPublishTask(taskSet,emit){
     const p=taskSet.platform[0],data=taskSet.tasks[0].publishData;

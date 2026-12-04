@@ -77,6 +77,7 @@ jobs:
           npm test
 
       - name: Build and probe the production Web artifact without credentials
+        if: ${{ github.event_name == 'push' || inputs.release_mode != 'prepare' }}
         working-directory: geo-strategy-system
         run: |
           set -euo pipefail
@@ -148,7 +149,6 @@ jobs:
           for attempt in 1 2 3; do
             if rsync -az --delete \
               --timeout=60 \
-              --contimeout=20 \
               --exclude 'node_modules' \
               --exclude '.next' \
               --exclude '.data' \
