@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { execFileSync, spawn } from "node:child_process"
 import { randomBytes, randomUUID } from "node:crypto"
 import { once } from "node:events"
-import { closeSync, openSync, writeSync } from "node:fs"
+import { closeSync, existsSync, openSync, writeSync } from "node:fs"
 import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -80,8 +80,13 @@ try {
   await mkdir(path.join(scratch, "scripts"))
   for (const item of ["src", "public", "integrations", "vendors", "scripts/test-geo-workflow", "scripts/test-premium-billing", "scripts/fixtures"])
     await cp(path.join(project, item), path.join(scratch, item), { recursive: true })
-  for (const item of ["package.json", "tsconfig.json", "next.config.ts", "next-env.d.ts", "postcss.config.mjs"])
+  for (const item of ["package.json", "tsconfig.json", "next.config.ts", "postcss.config.mjs"])
     await cp(path.join(project, item), path.join(scratch, item))
+  // The clean release ref does not carry generated Next files or third-party SDKs.
+  const vendorSdk = path.join(scratch, "integrations/local-publisher/vendor/platform-service.cjs")
+  const useDemoFixture = !existsSync(vendorSdk)
+  if (useDemoFixture)
+    await cp(path.join(scratch, "scripts/test-geo-workflow/fixtures/demo-publisher-sdk.cjs"), vendorSdk)
   await symlink(path.join(project, "node_modules"), path.join(scratch, "node_modules"))
   const env: NodeJS.ProcessEnv = {
     PATH: process.env.PATH, TMPDIR: process.env.TMPDIR || tmpdir(), TZ: "Asia/Shanghai",
@@ -108,6 +113,7 @@ try {
     postgres: pgAddress, redis: redisAddress, database: "geo_workflow_acceptance",
     configSource: "explicit allowlist; no inherited account, model, DB or KV credentials; .env files never copied",
     fixtureOnly: true,
+    publisherSdk: useDemoFixture ? "first-party-loopback-fixture" : "approved-local-sdk-copy",
   }, null, 2))
   console.log("Workflow acceptance evidence:", evidence)
   const log = openSync(path.join(evidence, "acceptance.log"), "a")

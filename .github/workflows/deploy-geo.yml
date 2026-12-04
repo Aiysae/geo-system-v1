@@ -59,14 +59,21 @@ jobs:
         working-directory: geo-strategy-system
         run: npx tsc --noEmit
 
-      - name: Run all tests in isolated local services
+      - name: Run focused account, desktop and quote tests
+        working-directory: geo-strategy-system
+        run: |
+          set -euo pipefail
+          npx playwright install --with-deps chromium
+          npm run test:official-accounts
+          npm run test:quote-price-view
+
+      - name: Run all tests before any activation
+        if: ${{ github.event_name == 'push' || inputs.release_mode != 'prepare' }}
         working-directory: geo-strategy-system
         run: |
           set -euo pipefail
           docker pull postgres:16-alpine
           docker pull redis:7-alpine
-          npx playwright install --with-deps chromium
-          npm run test:official-accounts
           npm test
 
       - name: Build and probe the production Web artifact without credentials
